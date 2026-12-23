@@ -1,0 +1,215 @@
+import {
+  Article,
+  DashboardStats,
+  NewsSource,
+  PaginatedResponse,
+  SystemLog,
+  UserProfile,
+} from '@techsphere/shared';
+
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+
+export interface ArticleQueryOptions {
+  categorySlug?: string;
+  search?: string;
+  sort?: 'latest' | 'trending' | 'popular';
+  page?: number;
+  pageSize?: number;
+}
+
+export async function fetchArticles(
+  options: ArticleQueryOptions = {}
+): Promise<PaginatedResponse<Article>> {
+  const params = new URLSearchParams();
+  if (options.categorySlug && options.categorySlug !== 'all') {
+    params.set('category', options.categorySlug);
+  }
+  if (options.search) params.set('search', options.search);
+  if (options.sort) params.set('sort', options.sort);
+  if (options.page) params.set('page', String(options.page));
+  if (options.pageSize) params.set('pageSize', String(options.pageSize));
+
+  const res = await fetch(`${API_BASE}/articles?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch articles (${res.status})`);
+  }
+  return (await res.json()) as PaginatedResponse<Article>;
+}
+
+export async function fetchArticleBySlug(slug: string): Promise<Article | null> {
+  const res = await fetch(`${API_BASE}/articles/${encodeURIComponent(slug)}`);
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`Failed to fetch article (${res.status})`);
+  }
+  const data = (await res.json()) as { article: Article };
+  return data.article;
+}
+
+export async function adminLoginRequest(
+  identifier: string,
+  password: string,
+  rememberMe: boolean
+): Promise<{
+  token: string;
+  user: { uid: string; email: string; displayName: string; role: 'admin' };
+}> {
+  const res = await fetch(`${API_BASE}/auth/admin-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier, password, rememberMe }),
+  });
+  const data = (await res.json()) as {
+    token?: string;
+    user?: { uid: string; email: string; displayName: string; role: 'admin' };
+    error?: string;
+  };
+  if (!res.ok || !data.token || !data.user) {
+    throw new Error(data.error || 'Invalid credentials');
+  }
+  return { token: data.token, user: data.user };
+}
+
+export async function fetchRelatedArticles(article: Article, limit = 3): Promise<Article[]> {
+  const res = await fetchArticles({ categorySlug: article.categorySlug, pageSize: limit + 2 });
+  return res.items.filter((a) => a.id !== article.id).slice(0, limit);
+}
+
+export async function subscribeNewsletter(email: string): Promise<{ ok: boolean; message: string }> {
+  const res = await fetch(`${API_BASE}/newsletter/subscribe`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Subscription failed.');
+  }
+  return {
+    ok: true,
+    message: data.message || 'Subscribed to TechSphere Daily Briefing.',
+  };
+}
+
+// --- User Profile, Bookmarks & Reading History ---
+
+export async function toggleBookmark(token: string, articleId: string): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/users/me/bookmarks/${encodeURIComponent(articleId)}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to update bookmark');
+  const data = (await res.json()) as { bookmarks: string[] };
+  return data.bookmarks;
+}
+
+export async function fetchBookmarkedArticles(token: string): Promise<Article[]> {
+  const res = await fetch(`${API_BASE}/users/me/bookmarks`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to load bookmarks');
+  const data = (await res.json()) as { articles: Article[] };
+  return data.articles;
+}
+
+export async function recordReadingHistory(
+  token: string,
+  payload: { articleId: string; slug: string; title: string }
+): Promise<void> {
+  await fetch(`${API_BASE}/users/me/history`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateUserPreferences(
+  token: string,
+  payload: { preferredLanguage?: string; preferredCategories?: string[]; displayName?: string }
+): Promise<UserProfile> {
+  const res = await fetch(`${API_BASE}/users/me/preferences`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Failed to update preferences');
+  const data = (await res.json()) as { profile: UserProfile };
+  return data.profile;
+}
+
+// --- Admin API Helpers ---
+
+async function adminFetch<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}/admin${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Admin request failed (${res.status})`);
+  }
+  return (await res.json()) as T;
+}
+
+export async function fetchAdminStats(token: string): Promise<DashboardStats> {
+  const data = await adminFetch<{ stats: DashboardStats }>('/stats', token);
+  return data.stats;
+}
+
+export async function fetchAdminArticles(token: string, status = 'all'): Promise<Article[]> {
+  const data = await adminFetch<PaginatedResponse<Article>>(
+    `/articles?status=${encodeURIComponent(status)}`,
+    token
+  );
+  return data.items;
+}
+
+export async function updateAdminArticleStatus(
+  token: string,
+  id: string,
+  payload: { status: Article['status']; isBreaking?: boolean; isFeatured?: boolean }
+): Promise<Article> {
+  const data = await adminFetch<{ article: Article }>(`/articles/${id}/status`, token, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return data.article;
+}
+
+export async function fetchAdminSources(token: string): Promise<NewsSource[]> {
+  const data = await adminFetch<{ sources: NewsSource[] }>('/sources', token);
+  return data.sources;
+}
+
+export async function toggleAdminSource(
+  token: string,
+  id: string,
+  patch: { enabled?: boolean; trustedForAutoPublish?: boolean }
+): Promise<NewsSource> {
+  const data = await adminFetch<{ source: NewsSource }>(`/sources/${id}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return data.source;
+}
+
+export async function triggerAdminCollection(token: string) {
+  return adminFetch<{ result: Record<string, number> }>('/collect', token, {
+    method: 'POST',
+  });
+}
+
+export async function fetchAdminLogs(token: string): Promise<SystemLog[]> {
+  const data = await adminFetch<{ logs: SystemLog[] }>('/logs', token);
+  return data.logs;
+}

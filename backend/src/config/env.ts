@@ -1,0 +1,48 @@
+import dotenv from 'dotenv';
+import path from 'path';
+import { z } from 'zod';
+
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+dotenv.config({ path: path.resolve(process.cwd(), '../.env') });
+
+const envSchema = z.object({
+  PORT: z.coerce.number().default(5000),
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  FRONTEND_URL: z.string().default('http://localhost:5173'),
+  ADMIN_EMAILS: z.string().default(''),
+  ADMIN_USERNAME: z.string().optional(),
+  ADMIN_PASSWORD_HASH: z.string().optional(),
+  ADMIN_SESSION_SECRET: z.string().optional(),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  GEMINI_FALLBACK_MODELS: z.string().default('gemini-2.5-flash-lite,gemini-2.0-flash'),
+  GEMINI_TIMEOUT_MS: z.coerce.number().int().min(3000).max(60000).default(20000),
+  FIREBASE_SERVICE_ACCOUNT_PATH: z.string().optional(),
+  FIREBASE_PROJECT_ID: z.string().optional(),
+  FIREBASE_CLIENT_EMAIL: z.string().optional(),
+  FIREBASE_PRIVATE_KEY: z.string().optional(),
+  NEWSAPI_KEY: z.string().optional(),
+  GNEWS_API_KEY: z.string().optional(),
+  ENABLE_CRON: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
+  INGESTION_CRON: z.string().default('*/30 * * * *'),
+  AUTO_PUBLISH_MIN_CONFIDENCE: z.coerce.number().min(0).max(1).default(0.75),
+});
+
+const parsed = envSchema.safeParse(process.env);
+if (!parsed.success) {
+  console.error('Invalid environment configuration:', parsed.error.flatten().fieldErrors);
+  process.exit(1);
+}
+
+export const env = {
+  ...parsed.data,
+  adminEmailsList: parsed.data.ADMIN_EMAILS.split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean),
+  geminiFallbackModelsList: parsed.data.GEMINI_FALLBACK_MODELS.split(',')
+    .map((m) => m.trim())
+    .filter(Boolean),
+};

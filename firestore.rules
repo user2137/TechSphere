@@ -1,0 +1,25 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Publicly readable published articles; writes restricted to Backend Admin SDK
+    match /articles/{articleId} {
+      allow read: if resource.data.status == 'published';
+      allow write: if false;
+    }
+
+    // Sources & newsletter subscribers are managed strictly via Backend API
+    match /sources/{sourceId} {
+      allow read, write: if false;
+    }
+
+    match /newsletter_subscribers/{email} {
+      allow read, write: if false;
+    }
+
+    // Users can only read/update their own non-privileged profile fields
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
+    }
+  }
+}
