@@ -16,7 +16,7 @@ import { UserProfile } from '@techsphere/shared';
 import { auth, googleProvider, isFirebaseConfigured } from '../config/firebase';
 import { adminLoginRequest } from '../services/newsApi';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api' : '/api');
 const ADMIN_TOKEN_KEY = 'techsphere_admin_token';
 
 interface AuthContextValue {
@@ -156,8 +156,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   ): Promise<'admin' | 'user'> => {
     const trimmed = identifier.trim();
 
-    // Try backend Admin authentication first if identifier is non-email or matches admin login
-    try {
+    // Only usernames (no @) go to admin login, so user passwords never reach it
+    if (!trimmed.includes('@')) {
       const adminRes = await adminLoginRequest(trimmed, password, rememberMe);
       clearStoredAdminToken();
       if (rememberMe) {
@@ -180,11 +180,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
       });
       return 'admin';
-    } catch (err) {
-      // If identifier is not an email (e.g. username "admin" with wrong password), surface error directly
-      if (!trimmed.includes('@')) {
-        throw err instanceof Error ? err : new Error('Invalid credentials.');
-      }
     }
 
     // Normal Firebase user login

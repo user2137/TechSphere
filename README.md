@@ -9,7 +9,7 @@ TechSphere is a production-ready, AI-powered global technology news aggregation 
 - `shared/` — Shared TypeScript types, 16 technology categories, and 17+ language configurations.
 - `backend/` — Node.js, Express.js, TypeScript, Firebase Admin (Firestore + Auth), Google Gemini (`@google/genai`), `rss-parser`, `node-cron`, Helmet, CORS, rate limiting, and Zod validation.
 - `frontend/` — React 19, TypeScript, Vite, Tailwind CSS v4, React Router, TanStack Query, Lucide React, and Firebase Web Auth.
-- `docs/` — API documentation, Firebase setup guide, and Vercel/Render deployment guide.
+- `docs/` — API documentation, Firebase setup guide, and Vercel deployment guide.
 
 ## Quick Start
 
@@ -41,4 +41,4 @@ TechSphere is a production-ready, AI-powered global technology news aggregation 
 
 - [API Documentation](docs/API.md)
 - [Firebase Setup Guide](docs/FIREBASE_SETUP.md)
-- [Deployment Guide (Vercel + Render)](docs/DEPLOYMENT.md)
+- [Deployment Guide (Vercel)](docs/DEPLOYMENT.md)

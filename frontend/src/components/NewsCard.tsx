@@ -87,6 +87,9 @@ export function NewsCard({ article, variant = 'standard' }: NewsCardProps) {
               categorySlug={article.categorySlug}
               categoryName={article.categoryName}
               sourceName={article.sourceName}
+              title={article.originalTitle}
+              keywords={article.keywords}
+              compact
               className="h-16 w-20"
             />
           )}
@@ -115,6 +118,8 @@ export function NewsCard({ article, variant = 'standard' }: NewsCardProps) {
               categorySlug={article.categorySlug}
               categoryName={article.categoryName}
               sourceName={article.sourceName}
+              title={article.originalTitle}
+              keywords={article.keywords}
               className="h-full w-full"
             />
           )}
@@ -211,6 +216,8 @@ export function NewsCard({ article, variant = 'standard' }: NewsCardProps) {
             categorySlug={article.categorySlug}
             categoryName={article.categoryName}
             sourceName={article.sourceName}
+            title={article.originalTitle}
+            keywords={article.keywords}
             className="h-full w-full"
           />
         )}

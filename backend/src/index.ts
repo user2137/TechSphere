@@ -13,6 +13,8 @@ import seoRouter from './routes/seo';
 import { startScheduler } from './services/schedulerService';
 import { articleRepository } from './services/articleRepository';
 import { collectorService } from './services/collectorService';
+import { aiQueueService } from './services/aiQueueService';
+import { geminiService } from './services/geminiService';
 
 initFirebase();
 
@@ -38,14 +40,60 @@ const apiLimiter = rateLimit({
 
 app.use('/api', apiLimiter);
 
-app.get('/api/health', (_req, res) => {
+function isCronAuthorized(req: express.Request): boolean {
+  if (!env.CRON_SECRET) return false;
+  const bearer = req.headers.authorization === `Bearer ${env.CRON_SECRET}`;
+  const headerSecret = req.headers['x-cron-secret'] === env.CRON_SECRET;
+  return bearer || headerSecret;
+}
+
+app.get('/api/health', async (req, res) => {
+  const checkGemini = req.query.checkGemini === 'true';
+  const geminiConnectivity = checkGemini ? await geminiService.checkConnectivity(true) : undefined;
+  const automation = await articleRepository.getAutomationState().catch(() => ({}));
+
   res.json({
     status: 'ok',
     service: 'techsphere-backend',
+    environment: process.env.VERCEL ? 'vercel-serverless' : env.NODE_ENV,
     firebaseReady: isFirebaseReady(),
-    geminiConfigured: Boolean(env.GEMINI_API_KEY && env.GEMINI_API_KEY !== 'your_gemini_api_key_here'),
+    geminiConfigured: geminiService.getHealthStatus().configured,
+    geminiHealth: geminiService.getHealthStatus(),
+    geminiConnectivity,
+    automation,
     timestamp: new Date().toISOString(),
   });
+});
+
+// Called by Vercel Cron or external cloud scheduler (GitHub Actions), authenticated via CRON_SECRET
+app.get('/api/cron/collect', async (req, res, next) => {
+  if (!isCronAuthorized(req)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  try {
+    if (!isFirebaseReady()) throw new Error('Firebase is not configured');
+    const result = await collectorService.runIngestion(8);
+    res.json({ ok: true, result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Dedicated serverless AI queue worker endpoint
+app.get('/api/cron/process-ai', async (req, res, next) => {
+  if (!isCronAuthorized(req)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  try {
+    if (!isFirebaseReady()) throw new Error('Firebase is not configured');
+    const result = await aiQueueService.processBatch(env.AI_QUEUE_BATCH_SIZE, 200_000);
+    await articleRepository.recordAutomationRun('ai', { ...result });
+    res.json({ ok: true, result });
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.use('/api', articlesRouter);
@@ -69,15 +117,16 @@ app.use(
   }
 );
 
-if (process.env.NODE_ENV !== 'test') {
+// Local development server only; production runs exclusively on Vercel serverless functions
+if (process.env.NODE_ENV === 'development' && !process.env.VERCEL) {
   app.listen(env.PORT, async () => {
-    logEvent('info', 'api', `TechSphere API listening on port ${env.PORT}`);
+    logEvent('info', 'api', `TechSphere API listening on port ${env.PORT} (local dev)`);
     startScheduler();
     try {
       const existing = await articleRepository.listArticles({ status: 'published', pageSize: 1 });
       if (existing.total === 0) {
         logEvent('info', 'collector', 'No published articles found; running initial live RSS collection.');
-        await collectorService.runIngestion(3);
+        await collectorService.runIngestion(10);
       }
     } catch (err) {
       logEvent('warn', 'collector', 'Initial startup collection failed', {

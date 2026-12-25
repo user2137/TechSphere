@@ -81,7 +81,7 @@ export function AdminPage() {
     try {
       const res = await triggerAdminCollection(token);
       showToast(
-        `Collection complete: ${res.result.newArticlesPublished ?? 0} published, ${res.result.newArticlesQueuedForReview ?? 0} queued for review.`,
+        `Collection complete: ${res.result.newArticlesQueuedForAi ?? 0} queued for AI, ${res.result.duplicatesSkipped ?? 0} duplicates skipped.`,
         'success'
       );
       await loadDashboard();
@@ -241,26 +241,84 @@ export function AdminPage() {
       {loading && <div className="h-32 animate-pulse rounded-xl bg-[var(--bg-muted)]" />}
 
       {!loading && tab === 'overview' && stats && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            { label: 'Total Collected Articles', value: stats.totalArticles },
-            { label: 'Published Articles', value: stats.publishedArticles },
-            { label: 'Pending Review Queue', value: stats.pendingArticles },
-            { label: 'Active News Sources', value: `${stats.activeSources} / ${stats.totalSources}` },
-            { label: 'AI API Calls Today', value: stats.aiCallsToday },
-            { label: 'Failed Jobs (24h)', value: stats.failedJobs24h },
-            { label: 'Rejected Articles', value: stats.rejectedArticles },
-          ].map((metric) => (
-            <div
-              key={metric.label}
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5"
-            >
-              <p className="text-xs font-medium text-[var(--text-muted)]">{metric.label}</p>
-              <p className="mt-2 text-2xl font-extrabold text-[var(--text-primary)]">
-                {metric.value}
+        <div className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { label: 'Total Collected Articles', value: stats.totalArticles },
+              { label: 'Published Articles', value: stats.publishedArticles },
+              { label: 'Pending Review Queue', value: stats.pendingArticles },
+              { label: 'Active News Sources', value: `${stats.activeSources} / ${stats.totalSources}` },
+              { label: 'Successful Sources', value: stats.successfulSources ?? 0 },
+              { label: 'Failed Sources', value: stats.failedSources ?? 0 },
+              { label: 'AI API Calls Today', value: stats.aiCallsToday },
+              { label: 'Failed Jobs (24h)', value: stats.failedJobs24h },
+            ].map((metric) => (
+              <div
+                key={metric.label}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5"
+              >
+                <p className="text-xs font-medium text-[var(--text-muted)]">{metric.label}</p>
+                <p className="mt-2 text-2xl font-extrabold text-[var(--text-primary)]">
+                  {metric.value}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-3">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5 space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Gemini AI Health
+              </p>
+              <p className="text-sm font-semibold text-[var(--text-primary)]">
+                Status: {stats.geminiHealth?.status ?? 'unknown'} ({stats.geminiHealth?.model ?? 'n/a'})
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Circuit Breaker: {stats.geminiHealth?.circuitOpen ? 'OPEN' : 'Closed'}
+              </p>
+              {stats.geminiHealth?.lastError && (
+                <p className="text-xs text-red-600 dark:text-red-400 break-words">
+                  {stats.geminiHealth.lastError}
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5 space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Firestore AI Queue
+              </p>
+              <div className="grid grid-cols-2 gap-1 text-xs text-[var(--text-secondary)]">
+                <span>Pending: {stats.aiQueue?.pending ?? 0}</span>
+                <span>Processing: {stats.aiQueue?.processing ?? 0}</span>
+                <span>Completed: {stats.aiQueue?.completed ?? 0}</span>
+                <span>Retry Scheduled: {stats.aiQueue?.retryScheduled ?? 0}</span>
+                <span className="text-red-600 dark:text-red-400">
+                  Failed (Dead-letter): {stats.aiQueue?.failed ?? 0}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5 space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Serverless Schedule
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Last Ingestion:{' '}
+                {stats.automation?.lastSuccessfulIngestion
+                  ? new Date(stats.automation.lastSuccessfulIngestion).toLocaleString()
+                  : 'Not recorded yet'}
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Last AI Processing:{' '}
+                {stats.automation?.lastAiProcessingAt
+                  ? new Date(stats.automation.lastAiProcessingAt).toLocaleString()
+                  : 'Not recorded yet'}
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Schedule: {stats.automation?.nextScheduledExecution ?? 'Vercel Cron / GitHub Actions'}
               </p>
             </div>
-          ))}
+          </div>
         </div>
       )}
 

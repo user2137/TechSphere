@@ -5,6 +5,16 @@ import { z } from 'zod';
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 dotenv.config({ path: path.resolve(process.cwd(), '../.env') });
 
+// Guard against local proxy env vars leaking into production serverless execution
+if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+  for (const key of ['GOOGLE_GEMINI_BASE_URL', 'GEMINI_BASE_URL', 'HTTP_PROXY', 'HTTPS_PROXY']) {
+    const val = process.env[key];
+    if (val && (val.includes('127.0.0.1') || val.includes('localhost'))) {
+      delete process.env[key];
+    }
+  }
+}
+
 const envSchema = z.object({
   PORT: z.coerce.number().default(5000),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -14,15 +24,20 @@ const envSchema = z.object({
   ADMIN_PASSWORD_HASH: z.string().optional(),
   ADMIN_SESSION_SECRET: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
-  GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
   GEMINI_FALLBACK_MODELS: z.string().default('gemini-2.5-flash-lite,gemini-2.0-flash'),
   GEMINI_TIMEOUT_MS: z.coerce.number().int().min(3000).max(60000).default(20000),
+  AI_QUEUE_CONCURRENCY: z.coerce.number().int().min(1).max(5).default(2),
+  AI_QUEUE_BATCH_SIZE: z.coerce.number().int().min(1).max(30).default(10),
+  AI_RPM_LIMIT: z.coerce.number().int().min(1).max(120).default(12),
+  SOURCE_COOLDOWN_MINUTES: z.coerce.number().int().min(1).max(1440).default(20),
   FIREBASE_SERVICE_ACCOUNT_PATH: z.string().optional(),
   FIREBASE_PROJECT_ID: z.string().optional(),
   FIREBASE_CLIENT_EMAIL: z.string().optional(),
   FIREBASE_PRIVATE_KEY: z.string().optional(),
   NEWSAPI_KEY: z.string().optional(),
   GNEWS_API_KEY: z.string().optional(),
+  CRON_SECRET: z.string().optional(),
   ENABLE_CRON: z
     .string()
     .optional()

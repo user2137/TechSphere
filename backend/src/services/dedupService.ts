@@ -47,7 +47,7 @@ function tokenize(text: string): Set<string> {
   return new Set(
     text
       .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .split(/\s+/)
       .filter((w) => w.length > 2)
   );
@@ -78,39 +78,19 @@ export function detectDuplicateOrRelated(
   title: string,
   existingArticles: Article[]
 ): DedupResult {
-  for (const existing of existingArticles) {
-    if (existing.canonicalUrl === canonicalUrl) {
-      return {
-        isExactDuplicate: true,
-        isSimilarStory: true,
-        matchedArticle: existing,
-        similarityScore: 1,
-      };
-    }
+  const result = (a: Article, score: number, exact: boolean): DedupResult => ({
+    isExactDuplicate: exact, isSimilarStory: true, matchedArticle: a, similarityScore: score,
+  });
+  // URL match must win over any fuzzy title match
+  const sameUrl = existingArticles.find((a) => a.canonicalUrl === canonicalUrl);
+  if (sameUrl) return result(sameUrl, 1, true);
 
-    const sim = jaccardSimilarity(title, existing.originalTitle);
-    if (sim >= 0.72) {
-      return {
-        isExactDuplicate: true,
-        isSimilarStory: true,
-        matchedArticle: existing,
-        similarityScore: sim,
-      };
-    }
-
-    if (sim >= 0.45) {
-      return {
-        isExactDuplicate: false,
-        isSimilarStory: true,
-        matchedArticle: existing,
-        similarityScore: sim,
-      };
-    }
+  let best: Article | undefined;
+  let bestScore = 0;
+  for (const a of existingArticles) {
+    const score = jaccardSimilarity(title, a.originalTitle);
+    if (score > bestScore) [best, bestScore] = [a, score];
   }
-
-  return {
-    isExactDuplicate: false,
-    isSimilarStory: false,
-    similarityScore: 0,
-  };
+  if (best && bestScore >= 0.45) return result(best, bestScore, bestScore >= 0.72);
+  return { isExactDuplicate: false, isSimilarStory: false, similarityScore: 0 };
 }

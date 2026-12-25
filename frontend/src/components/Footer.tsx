@@ -85,6 +85,7 @@ export function Footer() {
 
         <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-6 text-xs text-[var(--text-muted)] sm:flex-row">
           <p>© {new Date().getFullYear()} TechSphere. All rights reserved.</p>
+          <p className="font-medium text-[var(--text-secondary)]">Developed by Om Ahire</p>
           <p>Trusted global technology journalism.</p>
         </div>
       </div>

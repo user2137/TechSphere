@@ -104,6 +104,29 @@ export interface SystemLog {
   createdAt: string;
 }
 
+export type AiQueueStatus =
+  | 'pending'
+  | 'processing'
+  | 'completed'
+  | 'failed'
+  | 'retry_scheduled';
+
+export interface AiQueueJob {
+  id: string;
+  articleId: string;
+  sourceId: string;
+  categorySlug: string;
+  status: AiQueueStatus;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt?: string;
+  lockedAt?: string;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
 export interface DashboardStats {
   totalArticles: number;
   publishedArticles: number;
@@ -111,9 +134,30 @@ export interface DashboardStats {
   rejectedArticles: number;
   activeSources: number;
   totalSources: number;
+  successfulSources?: number;
+  failedSources?: number;
   translationsCached: number;
   failedJobs24h: number;
   aiCallsToday: number;
+  aiQueue?: {
+    pending: number;
+    processing: number;
+    completed: number;
+    failed: number;
+    retryScheduled: number;
+  };
+  geminiHealth?: {
+    configured: boolean;
+    status: 'healthy' | 'degraded' | 'circuit_open' | 'unconfigured';
+    model: string;
+    circuitOpen: boolean;
+    lastError?: string;
+  };
+  automation?: {
+    lastSuccessfulIngestion?: string;
+    lastAiProcessingAt?: string;
+    nextScheduledExecution?: string;
+  };
 }
 
 export interface PaginatedResponse<T> {

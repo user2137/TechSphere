@@ -1,37 +1,138 @@
 import Parser from 'rss-parser';
 import crypto from 'crypto';
-import { Article, NewsSource } from '@techsphere/shared';
+import { Article, CATEGORIES, CATEGORY_BY_SLUG, NewsSource } from '@techsphere/shared';
 import { env } from '../config/env';
 import { logEvent } from '../utils/logger';
 import { articleRepository } from './articleRepository';
+import { aiQueueService } from './aiQueueService';
 import { detectDuplicateOrRelated, normalizeCanonicalUrl, slugifyTitle } from './dedupService';
-import { geminiService } from './geminiService';
 import { extractArticleImage } from './imageService';
+import { evaluateTechRelevance } from './relevanceFilter';
 
 const rssParser = new Parser({
-  timeout: 12000,
+  timeout: 10000,
   customFields: {
     item: ['media:content', 'media:thumbnail'],
   },
   headers: {
     'User-Agent': 'TechSphere-NewsAggregator/1.0 (+https://techsphere.news)',
+    Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
   },
 });
 
 export interface IngestionRunResult {
   sourcesChecked: number;
+  sourcesSkippedCooldown: number;
   itemsScanned: number;
-  newArticlesPublished: number;
-  newArticlesQueuedForReview: number;
+  newArticlesQueuedForAi: number;
+  filteredIrrelevant: number;
   duplicatesSkipped: number;
   errors: number;
 }
 
+const NAMED_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': "'",
+  '&#39;': "'",
+  '&nbsp;': ' ',
+  '&ndash;': '–',
+  '&mdash;': '—',
+  '&lsquo;': '‘',
+  '&rsquo;': '’',
+  '&ldquo;': '“',
+  '&rdquo;': '”',
+  '&hellip;': '…',
+};
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&(?:amp|lt|gt|quot|apos|#39|nbsp|ndash|mdash|lsquo|rsquo|ldquo|rdquo|hellip);/gi, (m) => {
+      return NAMED_ENTITIES[m.toLowerCase()] ?? m;
+    });
+}
+
 function stripHtml(html = ''): string {
-  return html
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const withoutTags = html.replace(/<[^>]+>/g, ' ');
+  return decodeHtmlEntities(withoutTags).replace(/\s+/g, ' ').trim();
+}
+
+const ADULT_CONTENT_REGEX =
+  /\b(porn|pornography|nsfw|xxx|erotic|erotica|nude|nudity|onlyfans|pervert|sexually\s+explicit|fetish|hentai|escort|camgirl|adult\s+film)\b/i;
+
+function isAdultOrExplicitContent(title: string, description: string): boolean {
+  return ADULT_CONTENT_REGEX.test(`${title} ${description}`);
+}
+
+function normalizePublishedDate(rawDate: unknown, fallbackIso: string): string {
+  if (!rawDate) return fallbackIso;
+  const parsed = new Date(String(rawDate));
+  if (Number.isNaN(parsed.getTime())) return fallbackIso;
+  // Clamp future dates (>24h ahead) to current collection time
+  if (parsed.getTime() > Date.now() + 24 * 3600 * 1000) {
+    return fallbackIso;
+  }
+  return parsed.toISOString();
+}
+
+function extractHttpStatus(err: unknown): number | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  const match = msg.match(/\b(403|404|429|500|502|503|504)\b/);
+  return match ? Number(match[1]) : null;
+}
+
+async function fetchArticleDetailsFromPage(articleUrl: string): Promise<string> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(articleUrl, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+    clearTimeout(timer);
+    if (!res.ok) return '';
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('text/html')) return '';
+
+    const reader = res.body?.getReader();
+    if (!reader) return '';
+    let html = '';
+    const decoder = new TextDecoder();
+    while (html.length < 180000) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      html += decoder.decode(value, { stream: true });
+    }
+    reader.cancel().catch(() => {});
+
+    const paragraphs = Array.from(html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi))
+      .map((m) => stripHtml(m[1]))
+      .filter(
+        (p) =>
+          p.length >= 60 &&
+          !/cookie|subscribe|sign up|privacy policy|all rights reserved|get the best of|every weekday and/i.test(p)
+      );
+
+    return paragraphs.slice(0, 8).join('\n\n').slice(0, 3500);
+  } catch {
+    return '';
+  }
 }
 
 async function fetchRssWithRetry(url: string, retries = 2): Promise<Parser.Output<Record<string, unknown>>> {
@@ -41,9 +142,19 @@ async function fetchRssWithRetry(url: string, retries = 2): Promise<Parser.Outpu
       return (await rssParser.parseURL(url)) as unknown as Parser.Output<Record<string, unknown>>;
     } catch (err) {
       lastError = err;
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+      const status = extractHttpStatus(err);
+      // Do not retry permanent 403/404 blocks
+      if (status === 403 || status === 404) {
+        throw err;
       }
+      const isRetryable = status === 429 || (status !== null && status >= 500) || status === null;
+      if (isRetryable && attempt < retries) {
+        const jitter = Math.floor(Math.random() * 400);
+        const backoffMs = (status === 429 ? 1500 : 700) * Math.pow(2, attempt) + jitter;
+        await new Promise((r) => setTimeout(r, backoffMs));
+        continue;
+      }
+      throw err;
     }
   }
   throw lastError;
@@ -52,14 +163,30 @@ async function fetchRssWithRetry(url: string, retries = 2): Promise<Parser.Outpu
 class CollectorService {
   private isRunning = false;
 
-  async runIngestion(maxItemsPerSource = 5): Promise<IngestionRunResult> {
-    if (this.isRunning) {
+  private isSourceInCooldown(source: NewsSource): boolean {
+    if (!source.lastFetchedAt) return false;
+    const lastTs = new Date(source.lastFetchedAt).getTime();
+    if (Number.isNaN(lastTs)) return false;
+
+    const cooldownMinutes =
+      source.lastStatus === 'error'
+        ? Math.max(env.SOURCE_COOLDOWN_MINUTES, 60)
+        : env.SOURCE_COOLDOWN_MINUTES;
+
+    return Date.now() - lastTs < cooldownMinutes * 60_000;
+  }
+
+  async runIngestion(maxItemsPerSource = 10, ignoreCooldown = false): Promise<IngestionRunResult> {
+    const deadline = Date.now() + 200_000; // stay inside Vercel serverless time limit
+    const lockOwner = `collect-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    if (this.isRunning || !(await articleRepository.acquireAutomationLock('collect', 240_000, lockOwner))) {
       logEvent('warn', 'collector', 'Ingestion run skipped because another run is in progress.');
       return {
         sourcesChecked: 0,
+        sourcesSkippedCooldown: 0,
         itemsScanned: 0,
-        newArticlesPublished: 0,
-        newArticlesQueuedForReview: 0,
+        newArticlesQueuedForAi: 0,
+        filteredIrrelevant: 0,
         duplicatesSkipped: 0,
         errors: 0,
       };
@@ -68,185 +195,238 @@ class CollectorService {
     this.isRunning = true;
     const summary: IngestionRunResult = {
       sourcesChecked: 0,
+      sourcesSkippedCooldown: 0,
       itemsScanned: 0,
-      newArticlesPublished: 0,
-      newArticlesQueuedForReview: 0,
+      newArticlesQueuedForAi: 0,
+      filteredIrrelevant: 0,
       duplicatesSkipped: 0,
       errors: 0,
     };
 
     try {
       const sources = await articleRepository.listSources();
-      const enabledSources = sources.filter((s) => s.enabled);
-      const existingArticles = await articleRepository.getAllPublishedForDedup();
+      // Least recently fetched first so a timed-out run never starves the same sources
+      const enabledSources = sources
+        .filter((s) => s.enabled)
+        .sort((a, b) => (a.lastFetchedAt ?? '').localeCompare(b.lastFetchedAt ?? ''));
 
-      for (const source of enabledSources) {
-        summary.sourcesChecked++;
-        try {
-          const result = await this.collectFromSource(
-            source,
-            existingArticles,
-            maxItemsPerSource
-          );
-          summary.itemsScanned += result.scanned;
-          summary.newArticlesPublished += result.published;
-          summary.newArticlesQueuedForReview += result.queued;
-          summary.duplicatesSkipped += result.duplicates;
-
-          await articleRepository.saveSource({
-            ...source,
-            lastFetchedAt: new Date().toISOString(),
-            lastStatus: 'ok',
-            lastError: undefined,
-            articlesCollected: source.articlesCollected + result.published + result.queued,
-          });
-        } catch (err) {
-          summary.errors++;
-          const message = err instanceof Error ? err.message : String(err);
-          logEvent('error', 'collector', `Failed to collect from ${source.name}`, {
-            sourceId: source.id,
-            error: message,
-          });
-          await articleRepository.saveSource({
-            ...source,
-            lastFetchedAt: new Date().toISOString(),
-            lastStatus: 'error',
-            lastError: message,
-          });
+      const dueSources: NewsSource[] = [];
+      for (const s of enabledSources) {
+        if (!ignoreCooldown && this.isSourceInCooldown(s)) {
+          summary.sourcesSkippedCooldown++;
+        } else {
+          dueSources.push(s);
         }
       }
 
+      const existingArticles = await articleRepository.getAllPublishedForDedup();
+
+      const BATCH_SIZE = 6;
+      for (let i = 0; i < dueSources.length; i += BATCH_SIZE) {
+        if (Date.now() > deadline) break;
+        const batch = dueSources.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (source) => {
+            summary.sourcesChecked++;
+            try {
+              const result = await this.collectFromSource(
+                source,
+                existingArticles,
+                maxItemsPerSource,
+                deadline
+              );
+              summary.itemsScanned += result.scanned;
+              summary.newArticlesQueuedForAi += result.queuedForAi;
+              summary.filteredIrrelevant += result.filteredIrrelevant;
+              summary.duplicatesSkipped += result.duplicates;
+
+              await articleRepository.saveSource({
+                ...source,
+                lastFetchedAt: new Date().toISOString(),
+                lastStatus: 'ok',
+                lastError: '',
+                articlesCollected: source.articlesCollected + result.queuedForAi,
+              });
+            } catch (err) {
+              summary.errors++;
+              const status = extractHttpStatus(err);
+              const message = err instanceof Error ? err.message : String(err);
+              const level = status === 403 ? 'warn' : 'error';
+              logEvent(level, 'collector', `Failed to collect from ${source.name}`, {
+                sourceId: source.id,
+                httpStatus: status ?? undefined,
+                error: message,
+              });
+              await articleRepository.saveSource({
+                ...source,
+                lastFetchedAt: new Date().toISOString(),
+                lastStatus: 'error',
+                lastError: message,
+              });
+            }
+          })
+        );
+      }
+
+      await articleRepository.recordAutomationRun('ingestion', { ...summary });
       logEvent('info', 'collector', 'Ingestion cycle completed', { ...summary });
       return summary;
     } finally {
       this.isRunning = false;
+      await articleRepository.releaseAutomationLock('collect', lockOwner).catch(() => {});
     }
   }
 
   private async collectFromSource(
     source: NewsSource,
     existingArticles: Article[],
-    maxItems: number
-  ): Promise<{ scanned: number; published: number; queued: number; duplicates: number }> {
+    maxItems: number,
+    deadline: number
+  ): Promise<{
+    scanned: number;
+    queuedForAi: number;
+    filteredIrrelevant: number;
+    duplicates: number;
+  }> {
     const feed = await fetchRssWithRetry(source.url, 1);
     const items = (feed.items ?? []).slice(0, maxItems);
 
-    let published = 0;
-    let queued = 0;
+    let queuedForAi = 0;
+    let filteredIrrelevant = 0;
     let duplicates = 0;
 
-    for (const item of items) {
-      const rawLink = String(item.link ?? '').trim();
-      const title = stripHtml(String(item.title ?? ''));
-      if (!rawLink || !title) continue;
+    const ITEM_BATCH_SIZE = 5;
+    for (let i = 0; i < items.length; i += ITEM_BATCH_SIZE) {
+      if (Date.now() > deadline) break;
+      const batch = items.slice(i, i + ITEM_BATCH_SIZE);
+      await Promise.all(
+        batch.map(async (item) => {
+          const rawLink = String(item.link ?? '').trim();
+          const title = stripHtml(String(item.title ?? ''));
+          if (Date.now() > deadline) return;
+          if (!/^https?:\/\//i.test(rawLink) || !title) return;
 
-      const canonicalUrl = normalizeCanonicalUrl(rawLink);
-      const dedup = detectDuplicateOrRelated(canonicalUrl, title, existingArticles);
+          const canonicalUrl = normalizeCanonicalUrl(rawLink);
+          const dedup = detectDuplicateOrRelated(canonicalUrl, title, existingArticles);
 
-      if (dedup.isExactDuplicate) {
-        duplicates++;
-        continue;
-      }
+          if (dedup.isExactDuplicate || (await articleRepository.getByCanonicalUrl(canonicalUrl))) {
+            duplicates++;
+            return;
+          }
 
-      const description = stripHtml(
-        String(item.contentSnippet ?? item.summary ?? item.content ?? '')
+          const rawCandidates = [
+            item['content:encoded'],
+            item.content,
+            item.summary,
+            item.contentSnippet,
+          ]
+            .map((v) => (typeof v === 'string' ? stripHtml(v) : ''))
+            .filter(Boolean)
+            .sort((a, b) => b.length - a.length);
+          let description = (rawCandidates[0] ?? '').slice(0, 4000);
+          if (isAdultOrExplicitContent(title, description)) {
+            filteredIrrelevant++;
+            return;
+          }
+
+          const relevanceInitial = evaluateTechRelevance(title, description, source.defaultCategorySlug);
+          if (!relevanceInitial.relevant) {
+            filteredIrrelevant++;
+            return;
+          }
+
+          const [pageDetails, extractedImage] = await Promise.all([
+            description.length < 500 ? fetchArticleDetailsFromPage(rawLink) : Promise.resolve(''),
+            extractArticleImage(item, rawLink, source.name),
+          ]);
+          if (pageDetails.length > description.length) {
+            description = pageDetails;
+          }
+          if (isAdultOrExplicitContent(title, description)) {
+            filteredIrrelevant++;
+            return;
+          }
+
+          const id = crypto.createHash('sha256').update(canonicalUrl).digest('hex').slice(0, 20);
+          const slug = `${slugifyTitle(title)}-${id.slice(0, 6)}`;
+          const collectedAt = new Date().toISOString();
+          const publishedAt = normalizePublishedDate(item.isoDate || item.pubDate, collectedAt);
+          const wordCount = Math.max(80, description.split(/\s+/).length);
+          const readingTimeMinutes = Math.max(2, Math.min(8, Math.ceil(wordCount / 180)));
+
+          const resolvedCat =
+            CATEGORY_BY_SLUG.get(source.defaultCategorySlug) ??
+            CATEGORY_BY_SLUG.get('technology') ??
+            CATEGORIES[0];
+
+          let crossSourceCount = 1;
+          let relatedSources: string[] = [];
+          if (dedup.isSimilarStory && dedup.matchedArticle) {
+            crossSourceCount = (dedup.matchedArticle.crossSourceCount ?? 1) + 1;
+            relatedSources = Array.from(
+              new Set([
+                ...(dedup.matchedArticle.relatedSources ?? []),
+                dedup.matchedArticle.sourceName,
+              ])
+            );
+          }
+
+          const article: Article = {
+            id,
+            slug,
+            canonicalUrl,
+            originalUrl: rawLink,
+            originalTitle: title,
+            originalDescription: description.slice(0, 600),
+            originalLanguage: 'en',
+            aiSummary: description || title,
+            highlights: [],
+            importantFacts: [],
+            keywords: [resolvedCat.name, source.name],
+            entities: { companies: [], technologies: [] },
+            categorySlug: resolvedCat.slug,
+            categoryName: resolvedCat.name,
+            sourceId: source.id,
+            sourceName: source.name,
+            sourceDomain: source.domain,
+            author: item.creator ? String(item.creator) : undefined,
+            imageUrl: extractedImage.imageUrl,
+            imageSource: extractedImage.imageSource,
+            imageAttribution: extractedImage.imageAttribution,
+            publishedAt,
+            collectedAt,
+            readingTimeMinutes,
+            status: 'pending_review',
+            isBreaking: false,
+            isFeatured: false,
+            isTrending: crossSourceCount > 1,
+            views: 0,
+            crossSourceCount,
+            relatedSources,
+            aiMetadata: {
+              confidenceScore: 0.4,
+              credibilityTier: 'review_required',
+              requiresHumanReview: true,
+              reviewReason: 'Queued for AI editorial processing',
+              processedAt: collectedAt,
+              modelUsed: 'pending-ai',
+            },
+            availableLanguages: ['en'],
+            translations: {},
+          };
+
+          await articleRepository.saveArticle(article);
+          await aiQueueService.enqueueArticle(article);
+          existingArticles.unshift(article);
+          queuedForAi++;
+        })
       );
-
-      const [ai, extractedImage] = await Promise.all([
-        geminiService.processArticle({
-          title,
-          description,
-          sourceName: source.name,
-          defaultCategorySlug: source.defaultCategorySlug,
-          sourceCredibilityScore: source.credibilityScore,
-        }),
-        extractArticleImage(item, rawLink, source.name),
-      ]);
-
-      const id = crypto.createHash('sha256').update(canonicalUrl).digest('hex').slice(0, 20);
-      const slug = `${slugifyTitle(title)}-${id.slice(0, 6)}`;
-      const publishedAt = item.isoDate || item.pubDate || new Date().toISOString();
-      const wordCount = Math.max(80, description.split(/\s+/).length);
-      const readingTimeMinutes = Math.max(2, Math.min(8, Math.ceil(wordCount / 180)));
-
-      const shouldAutoPublish =
-        ai.aiAvailable &&
-        source.trustedForAutoPublish &&
-        !ai.requiresHumanReview &&
-        ai.confidenceScore >= env.AUTO_PUBLISH_MIN_CONFIDENCE;
-
-      const status = shouldAutoPublish ? 'published' : 'pending_review';
-
-      let crossSourceCount = 1;
-      let relatedSources: string[] = [];
-      if (dedup.isSimilarStory && dedup.matchedArticle) {
-        crossSourceCount = (dedup.matchedArticle.crossSourceCount ?? 1) + 1;
-        relatedSources = Array.from(
-          new Set([
-            ...(dedup.matchedArticle.relatedSources ?? []),
-            dedup.matchedArticle.sourceName,
-          ])
-        );
-      }
-
-      const article: Article = {
-        id,
-        slug,
-        canonicalUrl,
-        originalUrl: rawLink,
-        originalTitle: title,
-        originalDescription: description.slice(0, 600),
-        originalLanguage: ai.originalLanguage,
-        aiSummary: ai.aiSummary,
-        highlights: ai.highlights,
-        importantFacts: ai.importantFacts,
-        keywords: ai.keywords,
-        entities: ai.entities,
-        categorySlug: ai.categorySlug,
-        categoryName: ai.categoryName,
-        sourceId: source.id,
-        sourceName: source.name,
-        sourceDomain: source.domain,
-        author: item.creator ? String(item.creator) : undefined,
-        imageUrl: extractedImage.imageUrl,
-        imageSource: extractedImage.imageSource,
-        imageAttribution: extractedImage.imageAttribution,
-        publishedAt: new Date(publishedAt).toISOString(),
-        collectedAt: new Date().toISOString(),
-        readingTimeMinutes,
-        status,
-        isBreaking: false,
-        isFeatured: published === 0 && status === 'published',
-        isTrending: crossSourceCount > 1,
-        views: 0,
-        crossSourceCount,
-        relatedSources,
-        aiMetadata: {
-          confidenceScore: ai.confidenceScore,
-          credibilityTier: ai.credibilityTier,
-          requiresHumanReview: ai.requiresHumanReview,
-          reviewReason: ai.reviewReason,
-          processedAt: new Date().toISOString(),
-          modelUsed: ai.modelUsed,
-        },
-        availableLanguages: [ai.originalLanguage],
-        translations: {},
-      };
-
-      await articleRepository.saveArticle(article);
-      existingArticles.unshift(article);
-
-      if (status === 'published') {
-        published++;
-      } else {
-        queued++;
-      }
     }
 
     return {
       scanned: items.length,
-      published,
-      queued,
+      queuedForAi,
+      filteredIrrelevant,
       duplicates,
     };
   }

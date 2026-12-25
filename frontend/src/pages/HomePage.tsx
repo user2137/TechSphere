@@ -8,7 +8,6 @@ import { useToast } from '../context/ToastContext';
 import { BreakingNewsBar } from '../components/BreakingNewsBar';
 import { NewsCard } from '../components/NewsCard';
 import { FeedSkeleton } from '../components/Skeletons';
-import { NewsletterSection } from '../components/NewsletterSection';
 import { SeoHead } from '../components/SeoHead';
 
 export function HomePage() {
@@ -240,8 +239,7 @@ export function HomePage() {
               </section>
             )}
 
-            {/* Newsletter */}
-            <NewsletterSection />
+            {/* Recommended Reading */}
           </>
         )}
       </main>

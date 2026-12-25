@@ -38,7 +38,7 @@ export function verifyAdminCredentials(identifier: string, password: string): bo
   }
 
   // Local development & test only
-  if (env.NODE_ENV !== 'production') {
+  if (env.NODE_ENV === 'test') {
     if (normalized !== DEV_ADMIN_USERNAME) return false;
     return verifyPasswordHash(password, DEV_ADMIN_PASSWORD_HASH);
   }

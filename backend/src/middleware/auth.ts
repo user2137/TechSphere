@@ -51,7 +51,7 @@ export async function authenticateOptional(
   try {
     const decoded = await auth.verifyIdToken(token);
     const email = (decoded.email ?? '').toLowerCase();
-    let role: 'user' | 'admin' = env.adminEmailsList.includes(email) ? 'admin' : 'user';
+    let role: 'user' | 'admin' = decoded.email_verified === true && env.adminEmailsList.includes(email) ? 'admin' : 'user';
 
     if (decoded.admin === true) {
       role = 'admin';

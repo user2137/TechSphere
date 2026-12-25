@@ -7,6 +7,7 @@ import {
   PaginatedResponse,
   UserProfile,
 } from '@techsphere/shared';
+import { FieldValue } from 'firebase-admin/firestore';
 import { getDb } from '../config/firebase';
 import { DEFAULT_NEWS_SOURCES } from '../config/sources';
 import { getRecentLogs } from '../utils/logger';
@@ -15,6 +16,18 @@ const ARTICLES_COL = 'articles';
 const SOURCES_COL = 'sources';
 const USERS_COL = 'users';
 const NEWSLETTER_COL = 'newsletter_subscribers';
+const SYSTEM_STATE_COL = 'system_state';
+
+export interface AutomationState {
+  lastSuccessfulIngestion?: string;
+  lastIngestionResult?: Record<string, unknown>;
+  lastAiProcessingAt?: string;
+  lastAiResult?: Record<string, unknown>;
+}
+
+const memoryAutomationState: AutomationState = {};
+const memoryLocks = new Map<string, { ownerId: string; expiresAt: number }>();
+let sourcesSyncedThisBoot = false;
 
 // In-memory store used when Firebase is not yet configured or as a fast cache
 const memoryArticles = new Map<string, Article>();
@@ -54,11 +67,8 @@ class ArticleRepository {
     let items: Article[] = [];
 
     if (db) {
-      let query: FirebaseFirestore.Query = db.collection(ARTICLES_COL);
-      if (status !== 'all' && (!categorySlug || categorySlug === 'all')) {
-        query = query.where('status', '==', status);
-      }
-      const snap = await query.limit(300).get();
+      // Newest first; single-field index is automatic, filtering happens below
+      const snap = await db.collection(ARTICLES_COL).orderBy('publishedAt', 'desc').limit(1200).get();
       items = snap.docs.map((doc) => doc.data() as Article);
       if (status !== 'all') {
         items = items.filter((a) => a.status === status);
@@ -204,6 +214,11 @@ class ArticleRepository {
   }
 
   async incrementViews(id: string): Promise<void> {
+    const db = getDb();
+    if (db) {
+      await db.collection(ARTICLES_COL).doc(id).update({ views: FieldValue.increment(1) });
+      return;
+    }
     const existing = await this.getById(id);
     if (!existing) return;
     await this.updateArticle(id, { views: (existing.views ?? 0) + 1 });
@@ -217,11 +232,98 @@ class ArticleRepository {
         await Promise.all(
           DEFAULT_NEWS_SOURCES.map((s) => db.collection(SOURCES_COL).doc(s.id).set(s))
         );
+        sourcesSyncedThisBoot = true;
         return DEFAULT_NEWS_SOURCES;
       }
-      return snap.docs.map((d) => d.data() as NewsSource);
+      const existing = snap.docs.map((d) => d.data() as NewsSource);
+      if (!sourcesSyncedThisBoot) {
+        sourcesSyncedThisBoot = true;
+        const existingIds = new Set(existing.map((s) => s.id));
+        const missing = DEFAULT_NEWS_SOURCES.filter((s) => !existingIds.has(s.id));
+        if (missing.length > 0) {
+          await Promise.all(
+            missing.map((s) => db.collection(SOURCES_COL).doc(s.id).set(s, { merge: true }))
+          );
+          return [...existing, ...missing];
+        }
+      }
+      return existing;
     }
     return Array.from(memorySources.values());
+  }
+
+  async recordAutomationRun(
+    kind: 'ingestion' | 'ai',
+    summary: Record<string, unknown>
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const patch: AutomationState =
+      kind === 'ingestion'
+        ? { lastSuccessfulIngestion: now, lastIngestionResult: summary }
+        : { lastAiProcessingAt: now, lastAiResult: summary };
+
+    Object.assign(memoryAutomationState, patch);
+    const db = getDb();
+    if (db) {
+      await db.collection(SYSTEM_STATE_COL).doc('automation').set(patch, { merge: true });
+    }
+  }
+
+  async getAutomationState(): Promise<AutomationState> {
+    const db = getDb();
+    if (db) {
+      const doc = await db.collection(SYSTEM_STATE_COL).doc('automation').get();
+      if (doc.exists) {
+        return doc.data() as AutomationState;
+      }
+    }
+    return { ...memoryAutomationState };
+  }
+
+  async acquireAutomationLock(lockName: string, ttlMs: number, ownerId: string): Promise<boolean> {
+    const now = Date.now();
+    const expiresAt = now + ttlMs;
+    const db = getDb();
+
+    if (db) {
+      const ref = db.collection(SYSTEM_STATE_COL).doc(`lock_${lockName}`);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (snap.exists) {
+          const data = snap.data() as { ownerId?: string; expiresAt?: number };
+          if (data.expiresAt && data.expiresAt > now && data.ownerId !== ownerId) {
+            return false;
+          }
+        }
+        tx.set(ref, { ownerId, expiresAt, acquiredAt: new Date(now).toISOString() });
+        return true;
+      });
+    }
+
+    const existing = memoryLocks.get(lockName);
+    if (existing && existing.expiresAt > now && existing.ownerId !== ownerId) {
+      return false;
+    }
+    memoryLocks.set(lockName, { ownerId, expiresAt });
+    return true;
+  }
+
+  async releaseAutomationLock(lockName: string, ownerId: string): Promise<void> {
+    const db = getDb();
+    if (db) {
+      const ref = db.collection(SYSTEM_STATE_COL).doc(`lock_${lockName}`);
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (snap.exists && (snap.data() as { ownerId?: string }).ownerId === ownerId) {
+          tx.delete(ref);
+        }
+      });
+      return;
+    }
+    const existing = memoryLocks.get(lockName);
+    if (existing && existing.ownerId === ownerId) {
+      memoryLocks.delete(lockName);
+    }
   }
 
   async saveSource(source: NewsSource): Promise<NewsSource> {
@@ -282,6 +384,8 @@ class ArticleRepository {
       translationsCached += Object.keys(a.translations ?? {}).length;
     }
 
+    const automation = await this.getAutomationState();
+
     return {
       totalArticles: all.total,
       publishedArticles: all.items.filter((a) => a.status === 'published').length,
@@ -289,11 +393,17 @@ class ArticleRepository {
       rejectedArticles: all.items.filter((a) => a.status === 'rejected').length,
       activeSources: sources.filter((s) => s.enabled).length,
       totalSources: sources.length,
+      successfulSources: sources.filter((s) => s.enabled && s.lastStatus === 'ok').length,
+      failedSources: sources.filter((s) => s.enabled && s.lastStatus === 'error').length,
       translationsCached,
       failedJobs24h: logs.filter(
         (l) => l.level === 'error' && new Date(l.createdAt).getTime() >= cutoff
       ).length,
       aiCallsToday: this.aiCallsToday,
+      automation: {
+        lastSuccessfulIngestion: automation.lastSuccessfulIngestion,
+        lastAiProcessingAt: automation.lastAiProcessingAt,
+      },
     };
   }
 }

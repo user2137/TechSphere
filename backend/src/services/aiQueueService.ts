@@ -1,0 +1,390 @@
+import { AiQueueJob, AiQueueStatus, Article, NewsSource } from '@techsphere/shared';
+import { env } from '../config/env';
+import { getDb } from '../config/firebase';
+import { logEvent } from '../utils/logger';
+import { articleRepository } from './articleRepository';
+import { geminiService } from './geminiService';
+
+const AI_QUEUE_COL = 'ai_processing_queue';
+const DEFAULT_MAX_ATTEMPTS = 5;
+const STALE_LOCK_MS = 5 * 60 * 1000;
+
+const memoryQueue = new Map<string, AiQueueJob>();
+
+export interface AiQueueBatchResult {
+  recoveredStale: number;
+  picked: number;
+  completed: number;
+  published: number;
+  queuedForReview: number;
+  retryScheduled: number;
+  failed: number;
+  skippedCircuitOpen: boolean;
+  skippedLockActive?: boolean;
+}
+
+class AiQueueService {
+  private lastRequestAt = 0;
+
+  private async saveJob(job: AiQueueJob): Promise<void> {
+    const db = getDb();
+    if (db) {
+      await db.collection(AI_QUEUE_COL).doc(job.id).set(job, { merge: true });
+    }
+    memoryQueue.set(job.id, job);
+  }
+
+  private async getJob(id: string): Promise<AiQueueJob | null> {
+    const db = getDb();
+    if (db) {
+      const doc = await db.collection(AI_QUEUE_COL).doc(id).get();
+      return doc.exists ? (doc.data() as AiQueueJob) : null;
+    }
+    return memoryQueue.get(id) ?? null;
+  }
+
+  async enqueueArticle(article: Article): Promise<boolean> {
+    const existing = await this.getJob(article.id);
+    if (existing) {
+      if (existing.status === 'completed' || existing.status === 'failed') {
+        return false;
+      }
+      if (
+        existing.status === 'processing' &&
+        existing.lockedAt &&
+        Date.now() - new Date(existing.lockedAt).getTime() < STALE_LOCK_MS
+      ) {
+        return false;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const job: AiQueueJob = {
+      id: article.id,
+      articleId: article.id,
+      sourceId: article.sourceId,
+      categorySlug: article.categorySlug,
+      status: 'pending',
+      attempts: existing?.attempts ?? 0,
+      maxAttempts: DEFAULT_MAX_ATTEMPTS,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    await this.saveJob(job);
+    return true;
+  }
+
+  async recoverStaleJobs(): Promise<number> {
+    const cutoffIso = new Date(Date.now() - STALE_LOCK_MS).toISOString();
+    const db = getDb();
+    let recovered = 0;
+
+    if (db) {
+      const snap = await db
+        .collection(AI_QUEUE_COL)
+        .where('status', '==', 'processing')
+        .limit(50)
+        .get();
+      for (const doc of snap.docs) {
+        const job = doc.data() as AiQueueJob;
+        if (!job.lockedAt || job.lockedAt < cutoffIso) {
+          await this.saveJob({
+            ...job,
+            status: 'retry_scheduled',
+            lockedAt: undefined,
+            nextRetryAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            lastError: 'Recovered stale processing lock',
+          });
+          recovered++;
+        }
+      }
+    } else {
+      for (const job of memoryQueue.values()) {
+        if (job.status === 'processing' && (!job.lockedAt || job.lockedAt < cutoffIso)) {
+          await this.saveJob({
+            ...job,
+            status: 'retry_scheduled',
+            lockedAt: undefined,
+            nextRetryAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            lastError: 'Recovered stale processing lock',
+          });
+          recovered++;
+        }
+      }
+    }
+
+    if (recovered > 0) {
+      logEvent('info', 'ai', `Recovered ${recovered} interrupted AI queue job(s).`);
+    }
+    return recovered;
+  }
+
+  private async getDueJobs(limit: number): Promise<AiQueueJob[]> {
+    const nowIso = new Date().toISOString();
+    const db = getDb();
+    let candidates: AiQueueJob[] = [];
+
+    if (db) {
+      const [pendingSnap, retrySnap] = await Promise.all([
+        db.collection(AI_QUEUE_COL).where('status', '==', 'pending').limit(limit).get(),
+        db.collection(AI_QUEUE_COL).where('status', '==', 'retry_scheduled').limit(limit).get(),
+      ]);
+      candidates = [
+        ...pendingSnap.docs.map((d) => d.data() as AiQueueJob),
+        ...retrySnap.docs.map((d) => d.data() as AiQueueJob),
+      ];
+    } else {
+      candidates = Array.from(memoryQueue.values()).filter(
+        (j) => j.status === 'pending' || j.status === 'retry_scheduled'
+      );
+    }
+
+    return candidates
+      .filter((j) => j.status === 'pending' || !j.nextRetryAt || j.nextRetryAt <= nowIso)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(0, limit);
+  }
+
+  private async respectRpmLimit(): Promise<void> {
+    const minIntervalMs = Math.ceil(60_000 / Math.max(1, env.AI_RPM_LIMIT));
+    const elapsed = Date.now() - this.lastRequestAt;
+    if (elapsed < minIntervalMs) {
+      await new Promise((r) => setTimeout(r, minIntervalMs - elapsed));
+    }
+    this.lastRequestAt = Date.now();
+  }
+
+  async processBatch(maxJobs = env.AI_QUEUE_BATCH_SIZE, deadlineMs = 180_000): Promise<AiQueueBatchResult> {
+    const deadline = Date.now() + deadlineMs;
+    const lockOwner = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const result: AiQueueBatchResult = {
+      recoveredStale: 0,
+      picked: 0,
+      completed: 0,
+      published: 0,
+      queuedForReview: 0,
+      retryScheduled: 0,
+      failed: 0,
+      skippedCircuitOpen: false,
+      skippedLockActive: false,
+    };
+
+    const acquired = await articleRepository.acquireAutomationLock('process-ai', 240_000, lockOwner);
+    if (!acquired) {
+      result.skippedLockActive = true;
+      logEvent('warn', 'ai', 'AI queue batch skipped because another worker lock is active.');
+      return result;
+    }
+
+    try {
+      result.recoveredStale = await this.recoverStaleJobs();
+
+      if (geminiService.isCircuitOpen()) {
+        result.skippedCircuitOpen = true;
+        logEvent('warn', 'ai', 'AI queue batch skipped because Gemini circuit breaker is open.');
+        return result;
+      }
+
+      const jobs = await this.getDueJobs(maxJobs);
+      if (jobs.length === 0) return result;
+
+      const sources = await articleRepository.listSources();
+      const sourceById = new Map<string, NewsSource>(sources.map((s) => [s.id, s]));
+
+      const concurrency = Math.max(1, Math.min(env.AI_QUEUE_CONCURRENCY, 5));
+      for (let i = 0; i < jobs.length; i += concurrency) {
+        if (Date.now() > deadline || geminiService.isCircuitOpen()) {
+          if (geminiService.isCircuitOpen()) result.skippedCircuitOpen = true;
+          break;
+        }
+
+        const slice = jobs.slice(i, i + concurrency);
+        for (const job of slice) {
+          if (Date.now() > deadline || geminiService.isCircuitOpen()) break;
+          await this.respectRpmLimit();
+          result.picked++;
+          await this.processSingleJob(job, sourceById.get(job.sourceId), result);
+        }
+      }
+
+      logEvent('info', 'ai', 'AI queue batch completed', { ...result });
+      return result;
+    } finally {
+      await articleRepository.releaseAutomationLock('process-ai', lockOwner).catch(() => {});
+    }
+  }
+
+  private async processSingleJob(
+    job: AiQueueJob,
+    source: NewsSource | undefined,
+    result: AiQueueBatchResult
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const attempts = job.attempts + 1;
+
+    await this.saveJob({
+      ...job,
+      status: 'processing',
+      attempts,
+      lockedAt: now,
+      updatedAt: now,
+    });
+
+    const article = await articleRepository.getById(job.articleId);
+    if (!article || article.status === 'rejected') {
+      await this.saveJob({
+        ...job,
+        status: 'completed',
+        attempts,
+        lockedAt: undefined,
+        completedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      result.completed++;
+      return;
+    }
+
+    // Already processed by AI previously — avoid duplicate AI calls
+    if (article.aiMetadata?.modelUsed && article.aiMetadata.modelUsed !== 'pending-ai') {
+      await this.saveJob({
+        ...job,
+        status: 'completed',
+        attempts,
+        lockedAt: undefined,
+        completedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      result.completed++;
+      return;
+    }
+
+    const ai = await geminiService.processArticle({
+      title: article.originalTitle,
+      description: article.originalDescription ?? '',
+      sourceName: article.sourceName,
+      defaultCategorySlug: article.categorySlug,
+      sourceCredibilityScore: source?.credibilityScore ?? 0.85,
+    });
+
+    if (!ai.aiAvailable) {
+      const shouldDeadLetter = Boolean(ai.permanentError) || !ai.retryableError || attempts >= job.maxAttempts;
+      if (shouldDeadLetter) {
+        await this.saveJob({
+          ...job,
+          status: 'failed',
+          attempts,
+          lockedAt: undefined,
+          lastError: ai.errorMessage || 'Permanent AI failure or max retries exceeded',
+          updatedAt: new Date().toISOString(),
+        });
+        result.failed++;
+      } else {
+        const delayMs = Math.min(30 * 60 * 1000, Math.pow(2, attempts) * 60_000) + Math.floor(Math.random() * 15_000);
+        await this.saveJob({
+          ...job,
+          status: 'retry_scheduled',
+          attempts,
+          lockedAt: undefined,
+          nextRetryAt: new Date(Date.now() + delayMs).toISOString(),
+          lastError: ai.errorMessage || 'Temporary AI error',
+          updatedAt: new Date().toISOString(),
+        });
+        result.retryScheduled++;
+      }
+      return;
+    }
+
+    // Quality validation before publishing
+    const validSummary = ai.aiSummary.trim().length >= 80;
+    const isTrustedSource = Boolean(source?.trustedForAutoPublish);
+    const eligibleForAutoPublish =
+      isTrustedSource &&
+      validSummary &&
+      !ai.requiresHumanReview &&
+      ai.confidenceScore >= env.AUTO_PUBLISH_MIN_CONFIDENCE;
+
+    const nextStatus =
+      article.status === 'published'
+        ? 'published'
+        : eligibleForAutoPublish
+          ? 'published'
+          : 'pending_review';
+
+    await articleRepository.updateArticle(article.id, {
+      originalLanguage: ai.originalLanguage,
+      aiSummary: ai.aiSummary,
+      highlights: ai.highlights,
+      importantFacts: ai.importantFacts,
+      keywords: ai.keywords,
+      entities: ai.entities,
+      categorySlug: ai.categorySlug,
+      categoryName: ai.categoryName,
+      status: nextStatus,
+      aiMetadata: {
+        confidenceScore: ai.confidenceScore,
+        credibilityTier: ai.credibilityTier,
+        requiresHumanReview: ai.requiresHumanReview || !validSummary,
+        reviewReason: !validSummary ? 'AI summary too short for auto-publish' : ai.reviewReason,
+        processedAt: new Date().toISOString(),
+        modelUsed: ai.modelUsed,
+      },
+    });
+
+    await this.saveJob({
+      ...job,
+      status: 'completed',
+      attempts,
+      lockedAt: undefined,
+      lastError: undefined,
+      completedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    result.completed++;
+    if (nextStatus === 'published') result.published++;
+    else result.queuedForReview++;
+  }
+
+  async getQueueStats(): Promise<{
+    pending: number;
+    processing: number;
+    completed: number;
+    failed: number;
+    retryScheduled: number;
+  }> {
+    const counts: Record<AiQueueStatus, number> = {
+      pending: 0,
+      processing: 0,
+      completed: 0,
+      failed: 0,
+      retry_scheduled: 0,
+    };
+
+    const db = getDb();
+    if (db) {
+      const snap = await db.collection(AI_QUEUE_COL).select('status').limit(2000).get();
+      for (const doc of snap.docs) {
+        const st = doc.data().status as AiQueueStatus;
+        if (st in counts) counts[st]++;
+      }
+    } else {
+      for (const job of memoryQueue.values()) {
+        counts[job.status]++;
+      }
+    }
+
+    return {
+      pending: counts.pending,
+      processing: counts.processing,
+      completed: counts.completed,
+      failed: counts.failed,
+      retryScheduled: counts.retry_scheduled,
+    };
+  }
+}
+
+export const aiQueueService = new AiQueueService();

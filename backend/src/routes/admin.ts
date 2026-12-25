@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { NewsSource } from '@techsphere/shared';
 import { requireAdmin } from '../middleware/auth';
 import { articleRepository } from '../services/articleRepository';
+import { aiQueueService } from '../services/aiQueueService';
 import { collectorService } from '../services/collectorService';
+import { geminiService } from '../services/geminiService';
 import { getRecentLogs } from '../utils/logger';
 
 const router = Router();
@@ -12,8 +14,57 @@ router.use(requireAdmin);
 
 router.get('/stats', async (_req, res, next) => {
   try {
-    const stats = await articleRepository.getDashboardStats();
+    const [baseStats, aiQueue] = await Promise.all([
+      articleRepository.getDashboardStats(),
+      aiQueueService.getQueueStats(),
+    ]);
+    const gemini = geminiService.getHealthStatus();
+    const stats = {
+      ...baseStats,
+      aiQueue,
+      geminiHealth: {
+        configured: gemini.configured,
+        status: gemini.status,
+        model: gemini.model,
+        circuitOpen: gemini.circuitOpen,
+        lastError: gemini.lastError,
+      },
+      automation: {
+        ...baseStats.automation,
+        nextScheduledExecution: process.env.VERCEL
+          ? 'Managed by Vercel Cron & GitHub Actions'
+          : 'Local dev scheduler',
+      },
+    };
     res.json({ stats });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/health', async (_req, res, next) => {
+  try {
+    const [baseStats, aiQueue, geminiConnectivity] = await Promise.all([
+      articleRepository.getDashboardStats(),
+      aiQueueService.getQueueStats(),
+      geminiService.checkConnectivity(false),
+    ]);
+    res.json({
+      apiHealth: 'ok',
+      gemini: {
+        ...geminiService.getHealthStatus(),
+        connectivity: geminiConnectivity,
+      },
+      rssSources: {
+        totalSources: baseStats.totalSources,
+        activeSources: baseStats.activeSources,
+        successfulSources: baseStats.successfulSources ?? 0,
+        failedSources: baseStats.failedSources ?? 0,
+      },
+      aiQueue,
+      publishedArticles: baseStats.publishedArticles,
+      automation: baseStats.automation,
+    });
   } catch (err) {
     next(err);
   }
@@ -121,7 +172,17 @@ router.patch('/sources/:id', async (req, res, next) => {
 
 router.post('/collect', async (_req, res, next) => {
   try {
-    const result = await collectorService.runIngestion(5);
+    const result = await collectorService.runIngestion(8, true);
+    res.json({ result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/process-ai', async (_req, res, next) => {
+  try {
+    const result = await aiQueueService.processBatch();
+    await articleRepository.recordAutomationRun('ai', { ...result });
     res.json({ result });
   } catch (err) {
     next(err);

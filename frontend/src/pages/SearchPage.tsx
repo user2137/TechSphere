@@ -14,6 +14,7 @@ export function SearchPage() {
   const initialQuery = searchParams.get('q') ?? '';
   const [query, setQuery] = useState(initialQuery);
   const [categorySlug, setCategorySlug] = useState('all');
+  useEffect(() => setQuery(initialQuery), [initialQuery]);
   const [sort, setSort] = useState<'latest' | 'trending' | 'popular'>('latest');
 
   const { data, isLoading, isError } = useQuery({

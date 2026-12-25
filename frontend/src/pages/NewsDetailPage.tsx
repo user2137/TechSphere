@@ -286,6 +286,8 @@ export function NewsDetailPage() {
               categorySlug={article.categorySlug}
               categoryName={article.categoryName}
               sourceName={article.sourceName}
+              title={article.originalTitle}
+              keywords={article.keywords}
               className="aspect-[16/9] w-full"
             />
           )}
@@ -296,7 +298,7 @@ export function NewsDetailPage() {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
               <Sparkles className="h-4 w-4" />
-              AI-Generated Detailed Report
+              {article.aiMetadata.modelUsed === 'pending-ai' ? 'Detailed Publisher Briefing' : 'AI-Generated Detailed Report'}
             </span>
             <span className="text-[11px] text-[var(--text-muted)]">
               Synthesized from {article.sourceName} · Not the original full article
@@ -306,6 +308,59 @@ export function NewsDetailPage() {
             {summaryParagraphs.map((paragraph, idx) => (
               <p key={idx}>{paragraph}</p>
             ))}
+          </div>
+          {article.originalDescription &&
+            article.originalDescription.trim().length > article.aiSummary.trim().length + 40 && (
+              <div className="mt-5 border-t border-sky-200/70 pt-4 dark:border-sky-900/60">
+                <h2 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Publisher Full Context
+                </h2>
+                <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+                  {article.originalDescription}
+                </p>
+              </div>
+            )}
+        </section>
+
+        {/* Story Intelligence & Metadata */}
+        <section className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4 sm:grid-cols-4">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Publisher
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">
+              {article.sourceName}
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)]">{article.sourceDomain}</p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Language &amp; Read
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">
+              {article.originalLanguage.toUpperCase()} · {article.readingTimeMinutes} min read
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)]">{article.views} views</p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Published
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">
+              {formatPublishedDate(article.publishedAt)}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Verification
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)] capitalize">
+              {article.aiMetadata.credibilityTier.replace('_', ' ')} (
+              {(article.aiMetadata.confidenceScore * 100).toFixed(0)}%)
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Model: {article.aiMetadata.modelUsed}
+            </p>
           </div>
         </section>
 

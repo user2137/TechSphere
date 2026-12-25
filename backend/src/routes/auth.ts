@@ -1,12 +1,15 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import rateLimit from 'express-rate-limit';
 import { signAdminSessionToken, verifyAdminCredentials } from '../utils/adminAuth';
 import { logEvent } from '../utils/logger';
 import { AuthenticatedRequest, authenticateOptional } from '../middleware/auth';
 
 const router = Router();
 
-router.post('/admin-login', (req, res) => {
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 5, skipSuccessfulRequests: true });
+
+router.post('/admin-login', loginLimiter, (req, res) => {
   const schema = z.object({
     identifier: z.string().min(1),
     password: z.string().min(1),

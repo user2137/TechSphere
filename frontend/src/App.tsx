@@ -1,4 +1,5 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { lazy, Suspense } from 'react';
+import { BrowserRouter, Routes, Route, useLocation, useParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider } from './context/AuthContext';
@@ -7,11 +8,21 @@ import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { HomePage } from './pages/HomePage';
 import { CategoryPage } from './pages/CategoryPage';
-import { NewsDetailPage } from './pages/NewsDetailPage';
-import { SearchPage } from './pages/SearchPage';
-import { BookmarksPage } from './pages/BookmarksPage';
-import { LoginPage } from './pages/LoginPage';
-import { AdminPage } from './pages/AdminPage';
+const NewsDetailPage = lazy(() => import('./pages/NewsDetailPage').then((m) => ({ default: m.NewsDetailPage })));
+const SearchPage = lazy(() => import('./pages/SearchPage').then((m) => ({ default: m.SearchPage })));
+const BookmarksPage = lazy(() => import('./pages/BookmarksPage').then((m) => ({ default: m.BookmarksPage })));
+const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+
+function CategoryRoute() {
+  const { slug } = useParams();
+  return <CategoryPage key={slug} />; // reset page/filter per category
+}
+
+function HomeOnlyFooter() {
+  const { pathname } = useLocation();
+  return pathname === '/' ? <Footer /> : null;
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -32,9 +43,10 @@ export function App() {
               <div className="flex min-h-screen flex-col bg-[var(--bg-primary)] text-[var(--text-primary)] transition-colors duration-200">
                 <Navbar />
                 <div className="flex-1">
+                  <Suspense fallback={<div className="p-8 text-center text-sm">Loading…</div>}>
                   <Routes>
                     <Route path="/" element={<HomePage />} />
-                    <Route path="/category/:slug" element={<CategoryPage />} />
+                    <Route path="/category/:slug" element={<CategoryRoute />} />
                     <Route path="/news/:slug" element={<NewsDetailPage />} />
                     <Route path="/search" element={<SearchPage />} />
                     <Route path="/login" element={<LoginPage />} />
@@ -42,8 +54,9 @@ export function App() {
                     <Route path="/account" element={<BookmarksPage />} />
                     <Route path="/admin" element={<AdminPage />} />
                   </Routes>
+                  </Suspense>
                 </div>
-                <Footer />
+                <HomeOnlyFooter />
               </div>
             </BrowserRouter>
           </AuthProvider>

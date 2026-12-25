@@ -1,0 +1,30 @@
+name: TechSphere Serverless Automation
+
+on:
+  schedule:
+    # Process AI queue every 15 minutes
+    - cron: '*/15 * * * *'
+    # Collect RSS feeds every 30 minutes
+    - cron: '0,30 * * * *'
+  workflow_dispatch:
+
+jobs:
+  collect-rss:
+    runs-on: ubuntu-latest
+    if: ${{ vars.TECHSPHERE_URL != '' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0,30 * * * *') }}
+    steps:
+      - name: Trigger RSS Collection
+        run: |
+          curl --fail --silent --show-error -X GET \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "${{ vars.TECHSPHERE_URL }}/api/cron/collect"
+
+  process-ai-queue:
+    runs-on: ubuntu-latest
+    if: ${{ vars.TECHSPHERE_URL != '' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '*/15 * * * *') }}
+    steps:
+      - name: Trigger AI Queue Processing
+        run: |
+          curl --fail --silent --show-error -X GET \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "${{ vars.TECHSPHERE_URL }}/api/cron/process-ai"

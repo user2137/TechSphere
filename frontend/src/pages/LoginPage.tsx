@@ -229,13 +229,17 @@ export function LoginPage() {
 
             <button
               type="button"
-              disabled={!isConfigured}
               onClick={handleGoogleSignIn}
-              className="flex w-full items-center justify-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] py-2.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)] disabled:opacity-50 transition-colors"
+              className="flex w-full items-center justify-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] py-2.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)] transition-colors"
             >
               <GoogleLogoSvg />
               <span>Continue with Google</span>
             </button>
+            {!isConfigured && (
+              <p className="mt-2 text-center text-[11px] text-amber-700 dark:text-amber-400">
+                Google Sign-In requires Firebase config in <code>.env</code> (<code>VITE_FIREBASE_API_KEY</code> &amp; <code>VITE_FIREBASE_PROJECT_ID</code>).
+              </p>
+            )}
           </>
         )}
 

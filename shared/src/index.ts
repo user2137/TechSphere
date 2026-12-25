@@ -14,6 +14,8 @@ export {
 } from './languages';
 
 export type {
+  AiQueueStatus,
+  AiQueueJob,
   ArticleStatus,
   CredibilityTier,
   ArticleTranslation,

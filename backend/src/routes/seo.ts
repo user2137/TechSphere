@@ -4,16 +4,17 @@ import { env } from '../config/env';
 import { articleRepository } from '../services/articleRepository';
 
 const router = Router();
+const SITE = env.FRONTEND_URL.split(',')[0].trim().replace(/\/$/, '');
 
 router.get('/robots.txt', (_req, res) => {
   res.type('text/plain').send(
-    `User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: ${env.FRONTEND_URL}/sitemap.xml\n`
+    `User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: ${SITE}/sitemap.xml\n`
   );
 });
 
 router.get('/sitemap.xml', async (_req, res, next) => {
   try {
-    const base = env.FRONTEND_URL.replace(/\/$/, '');
+    const base = SITE;
     const articles = await articleRepository.listArticles({
       status: 'published',
       pageSize: 200,

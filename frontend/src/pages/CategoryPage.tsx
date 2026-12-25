@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { CATEGORY_BY_SLUG } from '@techsphere/shared';
@@ -15,14 +15,19 @@ export function CategoryPage() {
   const [sort, setSort] = useState<'latest' | 'trending' | 'popular'>('latest');
   const [filterText, setFilterText] = useState('');
   const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(filterText), 400);
+    return () => clearTimeout(t);
+  }, [filterText]);
 
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['articles', 'category', slug, sort, filterText, page],
+    queryKey: ['articles', 'category', slug, sort, search, page],
     queryFn: () =>
       fetchArticles({
         categorySlug: slug,
         sort,
-        search: filterText,
+        search,
         page,
         pageSize: 9,
       }),
