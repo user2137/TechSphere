@@ -1,0 +1,9 @@
+{
+  "name": "TechSphere",
+  "short_name": "TechSphere",
+  "description": "Global AI-Powered Technology News Platform",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fafaf9",
+  "theme_color": "#0f172a"
+}

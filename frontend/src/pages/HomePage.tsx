@@ -90,25 +90,36 @@ export function HomePage() {
       />
       {!isLoading && !isError && <BreakingNewsBar articles={articles} />}
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-12">
+      <main className="mx-auto w-full max-w-7xl px-3 py-4 sm:px-6 sm:py-8 lg:px-8 space-y-8 sm:space-y-12">
         {/* Top Filter & Sort Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-4 py-2.5">
-          <span className="text-xs font-semibold text-[var(--text-secondary)]">
-            Live Global Feed ({totalCount} stories)
-          </span>
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar swipe-rail">
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 py-2 sm:px-4 sm:py-2.5">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="truncate text-[11px] sm:text-xs font-semibold text-[var(--text-secondary)]">
+              <span className="sm:hidden">Live Feed ({totalCount})</span>
+              <span className="hidden sm:inline">Live Global Feed ({totalCount} stories)</span>
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-muted)] p-0.5 sm:gap-1.5 sm:bg-transparent sm:p-0 overflow-x-auto no-scrollbar swipe-rail">
             {(['latest', 'trending', 'popular'] as const).map((option) => (
               <button
                 key={option}
                 type="button"
                 onClick={() => setSort(option)}
-                className={`shrink-0 rounded-lg px-3 py-1 text-xs font-semibold capitalize transition-colors ${
+                className={`shrink-0 rounded-md sm:rounded-lg px-2 py-1 sm:px-3 text-[11px] sm:text-xs font-semibold capitalize transition-colors ${
                   sort === option
-                    ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                    ? 'bg-slate-900 text-white shadow-xs dark:bg-sky-500 dark:text-slate-950'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
                 }`}
               >
-                {option === 'popular' ? 'Most Popular' : option}
+                {option === 'popular' ? (
+                  <>
+                    <span className="sm:hidden">Popular</span>
+                    <span className="hidden sm:inline">Most Popular</span>
+                  </>
+                ) : (
+                  option
+                )}
               </button>
             ))}
           </div>

@@ -40,7 +40,7 @@ export function App() {
         <ToastProvider>
           <AuthProvider>
             <BrowserRouter>
-              <div className="flex min-h-screen flex-col bg-[var(--bg-primary)] text-[var(--text-primary)] transition-colors duration-200">
+              <div className="flex min-h-dvh w-full flex-col bg-[var(--bg-primary)] pb-[env(safe-area-inset-bottom)] text-[var(--text-primary)] transition-colors duration-200">
                 <Navbar />
                 <div className="flex-1">
                   <Suspense fallback={<div className="p-8 text-center text-sm">Loading…</div>}>
