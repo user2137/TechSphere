@@ -11,20 +11,28 @@ on:
 jobs:
   collect-rss:
     runs-on: ubuntu-latest
-    if: ${{ vars.TECHSPHERE_URL != '' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0,30 * * * *') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0,30 * * * *' }}
+    env:
+      BASE_URL: ${{ vars.TECHSPHERE_URL || secrets.TECHSPHERE_URL || secrets.SITE_URL || 'https://techsphere-zeta.vercel.app' }}
     steps:
       - name: Trigger RSS Collection
         run: |
-          curl --fail --silent --show-error -X GET \
+          TARGET="${BASE_URL%/}"
+          echo "Calling $TARGET/api/cron/collect"
+          curl --fail --silent --show-error --max-time 300 -X GET \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            "${{ vars.TECHSPHERE_URL }}/api/cron/collect"
+            "$TARGET/api/cron/collect"
 
   process-ai-queue:
     runs-on: ubuntu-latest
-    if: ${{ vars.TECHSPHERE_URL != '' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '*/15 * * * *') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '*/15 * * * *' }}
+    env:
+      BASE_URL: ${{ vars.TECHSPHERE_URL || secrets.TECHSPHERE_URL || secrets.SITE_URL || 'https://techsphere-zeta.vercel.app' }}
     steps:
       - name: Trigger AI Queue Processing
         run: |
-          curl --fail --silent --show-error -X GET \
+          TARGET="${BASE_URL%/}"
+          echo "Calling $TARGET/api/cron/process-ai"
+          curl --fail --silent --show-error --max-time 300 -X GET \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            "${{ vars.TECHSPHERE_URL }}/api/cron/process-ai"
+            "$TARGET/api/cron/process-ai"
