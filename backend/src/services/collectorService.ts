@@ -205,17 +205,36 @@ class CollectorService {
 
     try {
       const sources = await articleRepository.listSources();
-      // Least recently fetched first so a timed-out run never starves the same sources
       const enabledSources = sources
         .filter((s) => s.enabled)
         .sort((a, b) => (a.lastFetchedAt ?? '').localeCompare(b.lastFetchedAt ?? ''));
 
-      const dueSources: NewsSource[] = [];
+      const rawDueSources: NewsSource[] = [];
       for (const s of enabledSources) {
         if (!ignoreCooldown && this.isSourceInCooldown(s)) {
           summary.sourcesSkippedCooldown++;
         } else {
-          dueSources.push(s);
+          rawDueSources.push(s);
+        }
+      }
+
+      // Interleave due sources round-robin by category so every category receives fresh stories
+      const buckets = new Map<string, NewsSource[]>();
+      for (const s of rawDueSources) {
+        const list = buckets.get(s.defaultCategorySlug) ?? [];
+        list.push(s);
+        buckets.set(s.defaultCategorySlug, list);
+      }
+      const dueSources: NewsSource[] = [];
+      let added = true;
+      while (added) {
+        added = false;
+        for (const list of buckets.values()) {
+          const next = list.shift();
+          if (next) {
+            dueSources.push(next);
+            added = true;
+          }
         }
       }
 

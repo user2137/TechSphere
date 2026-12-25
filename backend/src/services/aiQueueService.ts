@@ -142,10 +142,33 @@ class AiQueueService {
       );
     }
 
-    return candidates
+    const due = candidates
       .filter((j) => j.status === 'pending' || !j.nextRetryAt || j.nextRetryAt <= nowIso)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .slice(0, limit);
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+    // Round-robin by categorySlug so no category stays empty
+    const buckets = new Map<string, AiQueueJob[]>();
+    for (const job of due) {
+      const list = buckets.get(job.categorySlug) ?? [];
+      list.push(job);
+      buckets.set(job.categorySlug, list);
+    }
+
+    const balanced: AiQueueJob[] = [];
+    while (balanced.length < limit) {
+      let progressed = false;
+      for (const list of buckets.values()) {
+        const next = list.shift();
+        if (next) {
+          balanced.push(next);
+          progressed = true;
+          if (balanced.length >= limit) break;
+        }
+      }
+      if (!progressed) break;
+    }
+
+    return balanced;
   }
 
   private async respectRpmLimit(): Promise<void> {

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { TrendingUp, Sparkles, ArrowRight, AlertCircle } from 'lucide-react';
+import { TrendingUp, Sparkles, ArrowRight, AlertCircle, Loader2 } from 'lucide-react';
 import { CATEGORIES } from '@techsphere/shared';
 import { fetchArticles } from '../services/newsApi';
 import { useToast } from '../context/ToastContext';
@@ -10,13 +10,26 @@ import { NewsCard } from '../components/NewsCard';
 import { FeedSkeleton } from '../components/Skeletons';
 import { SeoHead } from '../components/SeoHead';
 
+const HOME_PAGE_SIZE = 15;
+
 export function HomePage() {
   const { showToast } = useToast();
   const [sort, setSort] = useState<'latest' | 'trending' | 'popular'>('latest');
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const {
+    data,
+    isLoading,
+    isError,
+    refetch,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
     queryKey: ['articles', 'home', sort],
-    queryFn: () => fetchArticles({ page: 1, pageSize: 24, sort }),
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => fetchArticles({ page: pageParam, pageSize: HOME_PAGE_SIZE, sort }),
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
   });
 
   useEffect(() => {
@@ -25,7 +38,39 @@ export function HomePage() {
     }
   }, [isError, showToast]);
 
-  const articles = data?.items ?? [];
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasNextPage || isFetchingNextPage) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          fetchNextPage();
+        }
+      },
+      { rootMargin: '300px' }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  const articles = useMemo(() => {
+    const seen = new Set<string>();
+    const merged = [];
+    for (const page of data?.pages ?? []) {
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      }
+    }
+    return merged;
+  }, [data?.pages]);
+
+  const totalCount = data?.pages[0]?.total ?? articles.length;
+
   const featured =
     articles.filter((a) => a.isFeatured).length > 0
       ? articles.filter((a) => a.isFeatured).slice(0, 3)
@@ -33,7 +78,7 @@ export function HomePage() {
   const trending = [...articles]
     .sort((a, b) => Number(b.isTrending) - Number(a.isTrending) || b.views - a.views)
     .slice(0, 5);
-  const latest = articles.filter((a) => !featured.some((f) => f.id === a.id)).slice(0, 9);
+  const latest = articles.filter((a) => !featured.some((f) => f.id === a.id));
   const recommended = articles.slice(3, 6);
 
   return (
@@ -49,15 +94,15 @@ export function HomePage() {
         {/* Top Filter & Sort Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-4 py-2.5">
           <span className="text-xs font-semibold text-[var(--text-secondary)]">
-            Live Global Feed ({data?.total ?? 0} stories)
+            Live Global Feed ({totalCount} stories)
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar swipe-rail">
             {(['latest', 'trending', 'popular'] as const).map((option) => (
               <button
                 key={option}
                 type="button"
                 onClick={() => setSort(option)}
-                className={`rounded-lg px-3 py-1 text-xs font-semibold capitalize transition-colors ${
+                className={`shrink-0 rounded-lg px-3 py-1 text-xs font-semibold capitalize transition-colors ${
                   sort === option
                     ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
@@ -160,7 +205,7 @@ export function HomePage() {
               </aside>
             </section>
 
-            {/* Category Navigation Grid */}
+            {/* Category Navigation Strip (Finger-swipeable on mobile, grid on desktop) */}
             <section aria-labelledby="categories-heading">
               <div className="mb-4 flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
                 <h2
@@ -173,12 +218,12 @@ export function HomePage() {
                   {CATEGORIES.length} Specialized Categories
                 </span>
               </div>
-              <div className="grid gap-2.5 grid-cols-2 sm:grid-cols-4 lg:grid-cols-8">
+              <div className="flex gap-2.5 overflow-x-auto no-scrollbar swipe-rail pb-1 sm:grid sm:grid-cols-4 sm:overflow-visible lg:grid-cols-8">
                 {CATEGORIES.map((cat) => (
                   <Link
                     key={cat.slug}
                     to={`/category/${cat.slug}`}
-                    className="group flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-3 hover:border-sky-500/50 hover:shadow-sm transition-all"
+                    className="group min-w-[140px] shrink-0 snap-start sm:min-w-0 flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-3 hover:border-sky-500/50 hover:shadow-sm transition-all"
                   >
                     <span
                       className="mb-2 h-1.5 w-6 rounded-full"
@@ -191,32 +236,6 @@ export function HomePage() {
                 ))}
               </div>
             </section>
-
-            {/* Latest News Feed */}
-            {latest.length > 0 && (
-              <section aria-labelledby="latest-heading">
-                <div className="mb-5 flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
-                  <h2
-                    id="latest-heading"
-                    className="text-lg sm:text-xl font-extrabold tracking-tight text-[var(--text-primary)]"
-                  >
-                    Latest News
-                  </h2>
-                  <Link
-                    to="/search"
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline dark:text-sky-400"
-                  >
-                    View all stories
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
-                </div>
-                <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                  {latest.map((article) => (
-                    <NewsCard key={article.id} article={article} variant="standard" />
-                  ))}
-                </div>
-              </section>
-            )}
 
             {/* Recommended Articles */}
             {recommended.length > 0 && (
@@ -239,7 +258,56 @@ export function HomePage() {
               </section>
             )}
 
-            {/* Recommended Reading */}
+            {/* Latest News Infinite Scroll Feed */}
+            {latest.length > 0 && (
+              <section aria-labelledby="latest-heading">
+                <div className="mb-5 flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
+                  <h2
+                    id="latest-heading"
+                    className="text-lg sm:text-xl font-extrabold tracking-tight text-[var(--text-primary)]"
+                  >
+                    Latest News
+                  </h2>
+                  <Link
+                    to="/search"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline dark:text-sky-400"
+                  >
+                    Search all stories
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+                <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                  {latest.map((article) => (
+                    <NewsCard key={article.id} article={article} variant="standard" />
+                  ))}
+                </div>
+
+                {/* Infinite Scroll Sentinel & Status */}
+                <div
+                  ref={sentinelRef}
+                  className="mt-8 flex flex-col items-center justify-center gap-3 border-t border-[var(--border-subtle)] pt-6 text-center"
+                >
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    Showing {articles.length} of {totalCount} stories
+                  </span>
+                  {isFetchingNextPage && (
+                    <span className="inline-flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Loading more stories...
+                    </span>
+                  )}
+                  {hasNextPage && !isFetchingNextPage && (
+                    <button
+                      type="button"
+                      onClick={() => fetchNextPage()}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                    >
+                      Load more stories
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
           </>
         )}
       </main>

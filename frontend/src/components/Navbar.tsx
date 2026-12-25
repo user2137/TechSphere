@@ -101,15 +101,15 @@ export function Navbar() {
         </div>
       </div>
 
-      {/* Category Navigation Strip (Desktop) */}
+      {/* Category Navigation Strip (Desktop & Mobile Finger Swipe) */}
       <nav
         aria-label="Primary categories"
         className="border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]"
       >
-        <div className="mx-auto flex max-w-7xl items-center gap-1 overflow-x-auto no-scrollbar px-4 py-2 sm:px-6 lg:px-8">
+        <div className="mx-auto flex max-w-7xl items-center gap-1.5 overflow-x-auto no-scrollbar swipe-rail px-4 py-2 sm:px-6 lg:px-8">
           <Link
             to="/"
-            className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+            className={`shrink-0 snap-start rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
               location.pathname === '/'
                 ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
                 : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
@@ -123,7 +123,7 @@ export function Navbar() {
               <Link
                 key={cat.slug}
                 to={`/category/${cat.slug}`}
-                className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`shrink-0 snap-start rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   active
                     ? 'bg-slate-900 text-white font-semibold dark:bg-sky-500 dark:text-slate-950'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]'

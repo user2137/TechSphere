@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { CATEGORY_BY_SLUG } from '@techsphere/shared';
-import { ArrowLeft, Filter } from 'lucide-react';
+import { ArrowLeft, Filter, Loader2 } from 'lucide-react';
 import { fetchArticles } from '../services/newsApi';
 import { NewsCard } from '../components/NewsCard';
 import { FeedSkeleton } from '../components/Skeletons';
 import { SeoHead } from '../components/SeoHead';
+
+const PAGE_SIZE = 9;
 
 export function CategoryPage() {
   const { slug = '' } = useParams<{ slug: string }>();
@@ -14,24 +16,68 @@ export function CategoryPage() {
 
   const [sort, setSort] = useState<'latest' | 'trending' | 'popular'>('latest');
   const [filterText, setFilterText] = useState('');
-  const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     const t = setTimeout(() => setSearch(filterText), 400);
     return () => clearTimeout(t);
   }, [filterText]);
 
-  const { data, isLoading, isError } = useQuery({
-    queryKey: ['articles', 'category', slug, sort, search, page],
-    queryFn: () =>
+  const {
+    data,
+    isLoading,
+    isError,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
+    queryKey: ['articles', 'category', slug, sort, search],
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
       fetchArticles({
         categorySlug: slug,
         sort,
         search,
-        page,
-        pageSize: 9,
+        page: pageParam,
+        pageSize: PAGE_SIZE,
       }),
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
+    enabled: Boolean(category),
   });
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasNextPage || isFetchingNextPage) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          fetchNextPage();
+        }
+      },
+      { rootMargin: '250px' }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  const articles = useMemo(() => {
+    const seen = new Set<string>();
+    const merged = [];
+    for (const page of data?.pages ?? []) {
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      }
+    }
+    return merged;
+  }, [data?.pages]);
+
+  const totalCount = data?.pages[0]?.total ?? articles.length;
 
   if (!category) {
     return (
@@ -50,8 +96,6 @@ export function CategoryPage() {
       </main>
     );
   }
-
-  const articles = data?.items ?? [];
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-8">
@@ -80,26 +124,20 @@ export function CategoryPage() {
             <input
               type="search"
               value={filterText}
-              onChange={(e) => {
-                setFilterText(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setFilterText(e.target.value)}
               placeholder={`Filter ${category.name}...`}
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2 ps-9 pe-3 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-[var(--text-muted)]">Sort by:</span>
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar swipe-rail">
+            <span className="shrink-0 text-xs text-[var(--text-muted)]">Sort by:</span>
             {(['latest', 'trending', 'popular'] as const).map((option) => (
               <button
                 key={option}
                 type="button"
-                onClick={() => {
-                  setSort(option);
-                  setPage(1);
-                }}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
+                onClick={() => setSort(option)}
+                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
                   sort === option
                     ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
                     : 'border border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
@@ -139,29 +177,31 @@ export function CategoryPage() {
             ))}
           </div>
 
-          {/* Pagination */}
-          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-6">
-            <span className="text-xs text-[var(--text-muted)]">
-              Showing {articles.length} of {data?.total ?? articles.length} articles
+          {/* Infinite Scroll Sentinel & Status */}
+          <div
+            ref={sentinelRef}
+            className="flex flex-col items-center justify-center gap-3 border-t border-[var(--border-subtle)] pt-6 text-center"
+          >
+            <span className="text-xs font-medium text-[var(--text-muted)]">
+              Showing {articles.length} of {totalCount} articles
             </span>
-            <div className="flex items-center gap-2">
+
+            {isFetchingNextPage && (
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading more articles...
+              </span>
+            )}
+
+            {hasNextPage && !isFetchingNextPage && (
               <button
                 type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                onClick={() => fetchNextPage()}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
               >
-                Previous
+                Load more articles
               </button>
-              <button
-                type="button"
-                disabled={!data?.hasMore}
-                onClick={() => setPage((p) => p + 1)}
-                className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium disabled:opacity-40"
-              >
-                Next
-              </button>
-            </div>
+            )}
           </div>
         </>
       )}

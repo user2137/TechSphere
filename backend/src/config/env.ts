@@ -28,7 +28,7 @@ const envSchema = z.object({
   GEMINI_FALLBACK_MODELS: z.string().default('gemini-2.5-flash-lite,gemini-2.0-flash'),
   GEMINI_TIMEOUT_MS: z.coerce.number().int().min(3000).max(60000).default(20000),
   AI_QUEUE_CONCURRENCY: z.coerce.number().int().min(1).max(5).default(2),
-  AI_QUEUE_BATCH_SIZE: z.coerce.number().int().min(1).max(30).default(10),
+  AI_QUEUE_BATCH_SIZE: z.coerce.number().int().min(1).max(30).default(20),
   AI_RPM_LIMIT: z.coerce.number().int().min(1).max(120).default(12),
   SOURCE_COOLDOWN_MINUTES: z.coerce.number().int().min(1).max(1440).default(20),
   FIREBASE_SERVICE_ACCOUNT_PATH: z.string().optional(),

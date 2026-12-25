@@ -32,10 +32,11 @@
     background-color: var(--bg-primary);
     color: var(--text-primary);
     scroll-behavior: smooth;
+    scrollbar-gutter: stable;
   }
 
   body {
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 }
 
@@ -54,4 +55,11 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+.swipe-rail {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
 }
