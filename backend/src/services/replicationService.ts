@@ -34,7 +34,53 @@ export interface ReconcileResult {
   deletesSucceeded: number;
   toPrimaryUpsertsAttempted: number;
   toPrimaryUpsertsSucceeded: number;
+  skippedStale: number;
   remainingPending: number;
+}
+
+export function getArticleVersionTimestamp(article?: Partial<Article> | null): number {
+  if (!article) return 0;
+  const raw =
+    (article as { updatedAt?: string }).updatedAt ||
+    article.aiMetadata?.processedAt ||
+    article.publishedAt ||
+    article.collectedAt;
+  if (!raw) return 0;
+  const ts = new Date(raw).getTime();
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+/**
+ * Prevents stale replication events (for example, an older `pending_review` record)
+ * from overwriting or deleting a newer `published` article on the peer database.
+ */
+export function shouldApplyPeerUpdate(
+  existing: Partial<Article> | null | undefined,
+  incoming: Partial<Article>
+): boolean {
+  if (!existing) return true;
+  const existingTs = getArticleVersionTimestamp(existing);
+  const incomingTs = getArticleVersionTimestamp(incoming);
+  if (incomingTs === 0 && existingTs > 0) return false;
+  return incomingTs >= existingTs;
+}
+
+export function mergePeerArticle(
+  existing: Partial<Article> | null | undefined,
+  incoming: Article
+): Article {
+  if (!existing) return incoming;
+  const merged: Article = { ...incoming };
+  if (!merged.imageUrl && existing.imageUrl) {
+    merged.imageUrl = existing.imageUrl;
+    merged.imageSource = existing.imageSource;
+    merged.imageAttribution = existing.imageAttribution;
+  }
+  merged.views = Math.max(Number(existing.views ?? 0), Number(incoming.views ?? 0));
+  if ((!merged.aiSummary || merged.aiSummary.length < 40) && existing.aiSummary && existing.aiSummary.length >= 40) {
+    merged.aiSummary = existing.aiSummary;
+  }
+  return merged;
 }
 
 const memoryReplicationState: ReplicationState = {
@@ -241,11 +287,27 @@ class ReplicationService {
     }
 
     try {
+      const targetRef = targetDb.collection(ARTICLES_COL).doc(article.id);
+      const existingSnap = await targetRef.get();
+      const existingData = existingSnap.exists ? (existingSnap.data() as Partial<Article>) : null;
+
+      if (!shouldApplyPeerUpdate(existingData, article)) {
+        logEvent('info', 'api', `Skipped stale peer replication to ${targetRole}`, {
+          articleId: article.id,
+          incomingStatus: article.status,
+          existingStatus: existingData?.status,
+        });
+        await this.clearPending(targetRole, article.id, 0);
+        newsDbCoordinator.recordSuccess(targetRole);
+        return true;
+      }
+
       if (article.status === 'published') {
-        await targetDb.collection(ARTICLES_COL).doc(article.id).set(article, { merge: true });
+        const merged = mergePeerArticle(existingData, article);
+        await targetRef.set(merged, { merge: true });
         await this.clearPending(targetRole, article.id, 1);
       } else {
-        await targetDb.collection(ARTICLES_COL).doc(article.id).delete();
+        await targetRef.delete();
         await this.clearPending(targetRole, article.id, 0);
       }
       newsDbCoordinator.recordSuccess(targetRole);
@@ -297,6 +359,7 @@ class ReplicationService {
       deletesSucceeded: 0,
       toPrimaryUpsertsAttempted: 0,
       toPrimaryUpsertsSucceeded: 0,
+      skippedStale: 0,
       remainingPending:
         state.pendingUpserts.length +
         state.pendingDeletes.length +
@@ -320,14 +383,19 @@ class ReplicationService {
         result.upsertsAttempted++;
         try {
           const snap = await primary.collection(ARTICLES_COL).doc(id).get();
+          const secRef = secondary.collection(ARTICLES_COL).doc(id);
+          const secSnap = await secRef.get();
+          const secExisting = secSnap.exists ? (secSnap.data() as Partial<Article>) : null;
           if (!snap.exists) {
-            await secondary.collection(ARTICLES_COL).doc(id).delete();
+            await secRef.delete();
           } else {
             const article = snap.data() as Article;
-            if (article.status === 'published') {
-              await secondary.collection(ARTICLES_COL).doc(id).set(article, { merge: true });
+            if (!shouldApplyPeerUpdate(secExisting, article)) {
+              result.skippedStale++;
+            } else if (article.status === 'published') {
+              await secRef.set(mergePeerArticle(secExisting, article), { merge: true });
             } else {
-              await secondary.collection(ARTICLES_COL).doc(id).delete();
+              await secRef.delete();
             }
           }
           remainingUpserts.delete(id);
@@ -365,8 +433,13 @@ class ReplicationService {
           const snap = await secondary.collection(ARTICLES_COL).doc(id).get();
           if (snap.exists) {
             const article = snap.data() as Article;
-            if (article.status === 'published') {
-              await primary.collection(ARTICLES_COL).doc(id).set(article, { merge: true });
+            const priRef = primary.collection(ARTICLES_COL).doc(id);
+            const priSnap = await priRef.get();
+            const priExisting = priSnap.exists ? (priSnap.data() as Partial<Article>) : null;
+            if (!shouldApplyPeerUpdate(priExisting, article)) {
+              result.skippedStale++;
+            } else if (article.status === 'published') {
+              await priRef.set(mergePeerArticle(priExisting, article), { merge: true });
             }
           }
           remainingToPrimaryUpserts.delete(id);
@@ -540,6 +613,11 @@ class ReplicationService {
       state.pendingToPrimaryUpserts.length +
       state.pendingToPrimaryDeletes.length;
 
+    const countDiff =
+      articleCounts.primary !== null && articleCounts.secondary !== null
+        ? articleCounts.primary - articleCounts.secondary
+        : null;
+
     return {
       secondaryInitialized: isSecondaryFirebaseReady(),
       replicationEnabled: env.ENABLE_SECONDARY_REPLICATION,
@@ -554,6 +632,8 @@ class ReplicationService {
       lastError: state.lastError,
       replicatedCount: state.replicatedCount,
       articleCounts,
+      inSync: countDiff === null ? null : countDiff === 0 && backlog === 0,
+      countDiff,
     };
   }
 }
