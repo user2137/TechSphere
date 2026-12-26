@@ -195,24 +195,24 @@ export function Navbar() {
             ))}
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
-            <div className="flex items-center gap-4">
+          <div className="mt-4 space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+            <div className="grid grid-cols-2 gap-1.5">
               <Link
                 to="/bookmarks"
                 onClick={() => setMobileMenuOpen(false)}
-                className="text-xs font-medium text-[var(--text-primary)]"
+                className="rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
               >
                 Bookmarks
               </Link>
               <Link
                 to={isAuthenticated ? '/bookmarks' : '/login'}
                 onClick={() => setMobileMenuOpen(false)}
-                className="text-xs font-medium text-sky-700 dark:text-sky-400"
+                className="rounded-md px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-[var(--bg-muted)] dark:text-sky-400"
               >
                 {isAuthenticated ? 'My Account' : 'Sign In'}
               </Link>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+            <div className="flex w-full items-center justify-between px-2.5 text-[11px] text-[var(--text-muted)]">
               <Link
                 to="/contact"
                 onClick={() => setMobileMenuOpen(false)}
