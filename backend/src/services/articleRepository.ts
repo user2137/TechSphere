@@ -172,6 +172,12 @@ class ArticleRepository {
       );
     }
 
+    if (params.status === 'published' && params.sort === 'trending') {
+      items = items.filter((a) => a.isTrending || (a.crossSourceCount ?? 1) > 1);
+    } else if (params.status === 'published' && params.sort === 'popular') {
+      items = items.filter((a) => (a.views ?? 0) > 0);
+    }
+
     const sorted = [...items];
     if (params.sort === 'trending') {
       sorted.sort((a, b) => Number(b.isTrending) - Number(a.isTrending) || b.views - a.views);
@@ -230,7 +236,12 @@ class ArticleRepository {
     }
 
     try {
-      const base = this.buildBaseQuery(db, status, categorySlug);
+      let base = this.buildBaseQuery(db, status, categorySlug);
+      if (status === 'published' && sort === 'trending') {
+        base = base.where('isTrending', '==', true);
+      } else if (status === 'published' && sort === 'popular') {
+        base = base.where('views', '>', 0);
+      }
       const ordered = this.applySort(base, sort);
       const filterKey = `${status}:${categorySlug || 'all'}:${sort}`;
 

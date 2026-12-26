@@ -91,7 +91,9 @@ function extractHttpStatus(err: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
-async function fetchArticleDetailsFromPage(articleUrl: string): Promise<string> {
+async function fetchArticleDetailsFromPage(
+  articleUrl: string
+): Promise<{ description: string; author?: string }> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -106,12 +108,12 @@ async function fetchArticleDetailsFromPage(articleUrl: string): Promise<string> 
       },
     });
     clearTimeout(timer);
-    if (!res.ok) return '';
+    if (!res.ok) return { description: '' };
     const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('text/html')) return '';
+    if (!contentType.includes('text/html')) return { description: '' };
 
     const reader = res.body?.getReader();
-    if (!reader) return '';
+    if (!reader) return { description: '' };
     let html = '';
     const decoder = new TextDecoder();
     while (html.length < 180000) {
@@ -121,7 +123,24 @@ async function fetchArticleDetailsFromPage(articleUrl: string): Promise<string> 
     }
     reader.cancel().catch(() => {});
 
-    const paragraphs = Array.from(html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi))
+    const metaDescMatch =
+      html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) ||
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:description["']/i) ||
+      html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i);
+    const metaDesc = metaDescMatch?.[1] ? stripHtml(metaDescMatch[1]) : '';
+
+    const authorMatch =
+      html.match(/<meta[^>]+name=["']author["'][^>]+content=["']([^"']+)["']/i) ||
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']author["']/i);
+    const author = authorMatch?.[1] ? stripHtml(authorMatch[1]).slice(0, 120) : undefined;
+
+    const scope =
+      html.match(/<article\b[\s\S]*?<\/article>/i)?.[0] ||
+      html.match(/<main\b[\s\S]*?<\/main>/i)?.[0] ||
+      html;
+
+    const paragraphs = Array.from(scope.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi))
       .map((m) => stripHtml(m[1]))
       .filter(
         (p) =>
@@ -129,9 +148,14 @@ async function fetchArticleDetailsFromPage(articleUrl: string): Promise<string> 
           !/cookie|subscribe|sign up|privacy policy|all rights reserved|get the best of|every weekday and/i.test(p)
       );
 
-    return paragraphs.slice(0, 8).join('\n\n').slice(0, 3500);
+    // Collect concise publisher context (never full copyrighted article bodies) for AI summary grounding
+    const combined = paragraphs.slice(0, 6).join('\n\n').slice(0, 2400);
+    return {
+      description: combined.length >= metaDesc.length ? combined : metaDesc,
+      author,
+    };
   } catch {
-    return '';
+    return { description: '' };
   }
 }
 
@@ -364,12 +388,18 @@ class CollectorService {
           }
 
           const [pageDetails, extractedImage] = await Promise.all([
-            description.length < 500 ? fetchArticleDetailsFromPage(rawLink) : Promise.resolve(''),
+            description.length < 700
+              ? fetchArticleDetailsFromPage(rawLink)
+              : Promise.resolve({ description: '', author: undefined }),
             extractArticleImage(item, rawLink, source.name),
           ]);
-          if (pageDetails.length > description.length) {
-            description = pageDetails;
+          if (pageDetails.description.length > description.length) {
+            description = pageDetails.description;
           }
+          const resolvedAuthor =
+            (item.creator ? stripHtml(String(item.creator)).slice(0, 120) : undefined) ||
+            pageDetails.author ||
+            undefined;
           if (isAdultOrExplicitContent(title, description)) {
             filteredIrrelevant++;
             return;
@@ -417,7 +447,7 @@ class CollectorService {
             sourceId: source.id,
             sourceName: source.name,
             sourceDomain: source.domain,
-            author: item.creator ? String(item.creator) : undefined,
+            author: resolvedAuthor,
             imageUrl: extractedImage.imageUrl,
             imageSource: extractedImage.imageSource,
             imageAttribution: extractedImage.imageAttribution,
