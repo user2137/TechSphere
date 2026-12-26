@@ -1,11 +1,23 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { CATEGORIES } from '@techsphere/shared';
-import { articleRepository } from '../services/articleRepository';
+import { articleRepository, sanitizeFirestoreError } from '../services/articleRepository';
+import { logEvent } from '../utils/logger';
 
 const router = Router();
 
+function isFirestoreAvailabilityError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('unavailable') ||
+    msg.includes('deadline_exceeded')
+  );
+}
+
 router.get('/categories', (_req, res) => {
+  res.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
   res.json({ categories: CATEGORIES });
 });
 
@@ -34,8 +46,16 @@ router.get('/articles', async (req, res, next) => {
       pageSize: parsed.data.pageSize,
     });
 
+    res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
     res.json(result);
   } catch (err) {
+    if (isFirestoreAvailabilityError(err)) {
+      logEvent('error', 'api', 'Firestore unavailable while listing articles', {
+        error: sanitizeFirestoreError(err),
+      });
+      res.status(503).json({ error: 'News database temporarily unavailable. Please retry shortly.' });
+      return;
+    }
     next(err);
   }
 });
@@ -49,8 +69,16 @@ router.get('/articles/:slug', async (req, res, next) => {
     }
 
     await articleRepository.incrementViews(article.id);
+    res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
     res.json({ article });
   } catch (err) {
+    if (isFirestoreAvailabilityError(err)) {
+      logEvent('error', 'api', 'Firestore unavailable while fetching article', {
+        error: sanitizeFirestoreError(err),
+      });
+      res.status(503).json({ error: 'News database temporarily unavailable. Please retry shortly.' });
+      return;
+    }
     next(err);
   }
 });

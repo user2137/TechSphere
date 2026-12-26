@@ -239,6 +239,7 @@ class CollectorService {
       }
 
       const existingArticles = await articleRepository.getAllPublishedForDedup();
+      const checkedUrlsInRun = new Set<string>(existingArticles.map((a) => a.canonicalUrl));
 
       const BATCH_SIZE = 6;
       for (let i = 0; i < dueSources.length; i += BATCH_SIZE) {
@@ -251,6 +252,7 @@ class CollectorService {
               const result = await this.collectFromSource(
                 source,
                 existingArticles,
+                checkedUrlsInRun,
                 maxItemsPerSource,
                 deadline
               );
@@ -299,6 +301,7 @@ class CollectorService {
   private async collectFromSource(
     source: NewsSource,
     existingArticles: Article[],
+    checkedUrlsInRun: Set<string>,
     maxItems: number,
     deadline: number
   ): Promise<{
@@ -326,12 +329,18 @@ class CollectorService {
           if (!/^https?:\/\//i.test(rawLink) || !title) return;
 
           const canonicalUrl = normalizeCanonicalUrl(rawLink);
-          const dedup = detectDuplicateOrRelated(canonicalUrl, title, existingArticles);
-
-          if (dedup.isExactDuplicate || (await articleRepository.getByCanonicalUrl(canonicalUrl))) {
+          if (checkedUrlsInRun.has(canonicalUrl)) {
             duplicates++;
             return;
           }
+
+          const dedup = detectDuplicateOrRelated(canonicalUrl, title, existingArticles);
+          if (dedup.isExactDuplicate || (await articleRepository.getByCanonicalUrl(canonicalUrl))) {
+            checkedUrlsInRun.add(canonicalUrl);
+            duplicates++;
+            return;
+          }
+          checkedUrlsInRun.add(canonicalUrl);
 
           const rawCandidates = [
             item['content:encoded'],

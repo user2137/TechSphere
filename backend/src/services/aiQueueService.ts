@@ -25,6 +25,16 @@ export interface AiQueueBatchResult {
 
 class AiQueueService {
   private lastRequestAt = 0;
+  private statsCache: {
+    expiresAt: number;
+    value: {
+      pending: number;
+      processing: number;
+      completed: number;
+      failed: number;
+      retryScheduled: number;
+    };
+  } | null = null;
 
   private async saveJob(job: AiQueueJob): Promise<void> {
     const db = getDb();
@@ -32,6 +42,7 @@ class AiQueueService {
       await db.collection(AI_QUEUE_COL).doc(job.id).set(job, { merge: true });
     }
     memoryQueue.set(job.id, job);
+    this.statsCache = null;
   }
 
   private async getJob(id: string): Promise<AiQueueJob | null> {
@@ -379,6 +390,11 @@ class AiQueueService {
     failed: number;
     retryScheduled: number;
   }> {
+    const now = Date.now();
+    if (this.statsCache && this.statsCache.expiresAt > now) {
+      return this.statsCache.value;
+    }
+
     const counts: Record<AiQueueStatus, number> = {
       pending: 0,
       processing: 0,
@@ -389,24 +405,35 @@ class AiQueueService {
 
     const db = getDb();
     if (db) {
-      const snap = await db.collection(AI_QUEUE_COL).select('status').limit(2000).get();
-      for (const doc of snap.docs) {
-        const st = doc.data().status as AiQueueStatus;
-        if (st in counts) counts[st]++;
-      }
+      const col = db.collection(AI_QUEUE_COL);
+      const statuses: AiQueueStatus[] = [
+        'pending',
+        'processing',
+        'completed',
+        'failed',
+        'retry_scheduled',
+      ];
+      const aggs = await Promise.all(
+        statuses.map((st) => col.where('status', '==', st).count().get())
+      );
+      statuses.forEach((st, idx) => {
+        counts[st] = aggs[idx].data().count;
+      });
     } else {
       for (const job of memoryQueue.values()) {
         counts[job.status]++;
       }
     }
 
-    return {
+    const value = {
       pending: counts.pending,
       processing: counts.processing,
       completed: counts.completed,
       failed: counts.failed,
       retryScheduled: counts.retry_scheduled,
     };
+    this.statsCache = { expiresAt: now + 30_000, value };
+    return value;
   }
 }
 

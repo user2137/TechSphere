@@ -49,18 +49,25 @@ function isCronAuthorized(req: express.Request): boolean {
 
 app.get('/api/health', async (req, res) => {
   const checkGemini = req.query.checkGemini === 'true';
-  const geminiConnectivity = checkGemini ? await geminiService.checkConnectivity(true) : undefined;
-  const automation = await articleRepository.getAutomationState().catch(() => ({}));
+  const [geminiConnectivity, firestoreHealth, automation] = await Promise.all([
+    checkGemini ? geminiService.checkConnectivity(true) : Promise.resolve(undefined),
+    articleRepository.checkFirestoreHealth(),
+    articleRepository.getAutomationState().catch(() => undefined),
+  ]);
 
-  res.json({
-    status: 'ok',
+  const isHealthy = !firestoreHealth.initialized || firestoreHealth.reachable;
+
+  res.status(isHealthy ? 200 : 503).json({
+    status: isHealthy ? 'ok' : 'degraded',
     service: 'techsphere-backend',
     environment: process.env.VERCEL ? 'vercel-serverless' : env.NODE_ENV,
-    firebaseReady: isFirebaseReady(),
+    firebaseInitialized: firestoreHealth.initialized,
+    firebaseReady: firestoreHealth.reachable,
+    firestore: firestoreHealth,
     geminiConfigured: geminiService.getHealthStatus().configured,
     geminiHealth: geminiService.getHealthStatus(),
     geminiConnectivity,
-    automation,
+    automation: automation ?? null,
     timestamp: new Date().toISOString(),
   });
 });

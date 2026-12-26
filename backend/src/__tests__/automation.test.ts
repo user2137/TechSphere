@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { evaluateTechRelevance } from '../services/relevanceFilter';
 import { classifyGeminiError } from '../services/geminiService';
 import { aiQueueService } from '../services/aiQueueService';
-import { articleRepository } from '../services/articleRepository';
+import { articleRepository, sanitizeFirestoreError } from '../services/articleRepository';
 import { Article } from '@techsphere/shared';
 
 describe('IT Relevance Filter', () => {
@@ -128,5 +128,85 @@ describe('AI Processing Queue', () => {
     const third = await articleRepository.acquireAutomationLock('test-lock', 60_000, 'worker-2');
     expect(third).toBe(true);
     await articleRepository.releaseAutomationLock('test-lock', 'worker-2');
+  });
+});
+
+describe('ArticleRepository Performance, Pagination, Cache & Health', () => {
+  const makeTestArticle = (id: string, categorySlug: string, publishedAt: string): Article => ({
+    id,
+    slug: id,
+    canonicalUrl: `https://example.com/${id}`,
+    originalUrl: `https://example.com/${id}`,
+    originalTitle: `Test Article ${id}`,
+    originalDescription: 'Test description for repository pagination and cache checks.',
+    originalLanguage: 'en',
+    aiSummary: 'Summary of test article for repository verification.',
+    highlights: ['Highlight 1'],
+    importantFacts: ['Fact 1'],
+    keywords: ['AI'],
+    entities: { companies: ['TechSphere'], technologies: ['TypeScript'] },
+    categorySlug,
+    categoryName: categorySlug,
+    sourceId: 'techcrunch',
+    sourceName: 'TechCrunch',
+    sourceDomain: 'techcrunch.com',
+    publishedAt,
+    collectedAt: publishedAt,
+    readingTimeMinutes: 2,
+    status: 'published',
+    isBreaking: false,
+    isFeatured: false,
+    isTrending: false,
+    views: 10,
+    crossSourceCount: 1,
+    aiMetadata: {
+      confidenceScore: 0.9,
+      credibilityTier: 'high',
+      requiresHumanReview: false,
+      processedAt: publishedAt,
+      modelUsed: 'gemini-2.5-flash',
+    },
+    availableLanguages: ['en'],
+    translations: {},
+  });
+
+  it('supports article saving, canonical lookup, pagination, category filtering, and cache invalidation', async () => {
+    await articleRepository.saveArticle(makeTestArticle('repo-test-1', 'artificial-intelligence', '2026-12-26T01:00:00Z'));
+    await articleRepository.saveArticle(makeTestArticle('repo-test-2', 'cybersecurity', '2026-12-26T02:00:00Z'));
+    await articleRepository.saveArticle(makeTestArticle('repo-test-3', 'artificial-intelligence', '2026-12-26T03:00:00Z'));
+
+    const byCanonical = await articleRepository.getByCanonicalUrl('https://example.com/repo-test-2');
+    expect(byCanonical?.id).toBe('repo-test-2');
+
+    const page1 = await articleRepository.listArticles({
+      categorySlug: 'artificial-intelligence',
+      status: 'published',
+      page: 1,
+      pageSize: 1,
+    });
+    expect(page1.items).toHaveLength(1);
+    expect(page1.items[0].id).toBe('repo-test-3');
+    expect(page1.total).toBe(2);
+    expect(page1.hasMore).toBe(true);
+
+    // Save a newer AI article and verify list cache invalidates immediately
+    await articleRepository.saveArticle(makeTestArticle('repo-test-4', 'artificial-intelligence', '2026-12-26T04:00:00Z'));
+    const updatedPage1 = await articleRepository.listArticles({
+      categorySlug: 'artificial-intelligence',
+      status: 'published',
+      page: 1,
+      pageSize: 1,
+    });
+    expect(updatedPage1.items[0].id).toBe('repo-test-4');
+    expect(updatedPage1.total).toBe(3);
+  });
+
+  it('sanitizes Firestore quota errors and reports uninitialized health cleanly', async () => {
+    expect(sanitizeFirestoreError(new Error('8 RESOURCE_EXHAUSTED: Quota exceeded.'))).toBe(
+      'Firestore quota exceeded'
+    );
+    const health = await articleRepository.checkFirestoreHealth();
+    expect(health.initialized).toBe(false);
+    expect(health.reachable).toBe(false);
   });
 });
