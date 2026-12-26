@@ -6,6 +6,11 @@ import { logEvent } from '../utils/logger';
 
 const router = Router();
 
+const PUBLIC_ARTICLES_CDN_CACHE =
+  'public, max-age=0, s-maxage=1800, stale-while-revalidate=3600, stale-if-error=86400';
+const PUBLIC_CATEGORIES_CDN_CACHE =
+  'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400, stale-if-error=86400';
+
 function isFirestoreAvailabilityError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   return (
@@ -17,7 +22,7 @@ function isFirestoreAvailabilityError(err: unknown): boolean {
 }
 
 router.get('/categories', (_req, res) => {
-  res.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+  res.set('Cache-Control', PUBLIC_CATEGORIES_CDN_CACHE);
   res.json({ categories: CATEGORIES });
 });
 
@@ -33,6 +38,7 @@ router.get('/articles', async (req, res, next) => {
 
     const parsed = querySchema.safeParse(req.query);
     if (!parsed.success) {
+      res.set('Cache-Control', 'no-store');
       res.status(400).json({ error: 'Invalid query parameters', details: parsed.error.flatten() });
       return;
     }
@@ -46,9 +52,18 @@ router.get('/articles', async (req, res, next) => {
       pageSize: parsed.data.pageSize,
     });
 
-    res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+    if (result.isStale) {
+      res.set('X-TechSphere-Stale', '1');
+      res.set(
+        'Cache-Control',
+        'public, max-age=0, s-maxage=300, stale-while-revalidate=3600, stale-if-error=86400'
+      );
+    } else {
+      res.set('Cache-Control', PUBLIC_ARTICLES_CDN_CACHE);
+    }
     res.json(result);
   } catch (err) {
+    res.set('Cache-Control', 'no-store');
     if (isFirestoreAvailabilityError(err)) {
       logEvent('error', 'api', 'Firestore unavailable while listing articles', {
         error: sanitizeFirestoreError(err),
@@ -64,14 +79,17 @@ router.get('/articles/:slug', async (req, res, next) => {
   try {
     const article = await articleRepository.getBySlug(req.params.slug);
     if (!article || article.status !== 'published') {
+      res.set('Cache-Control', 'no-store');
       res.status(404).json({ error: 'Article not found' });
       return;
     }
 
-    await articleRepository.incrementViews(article.id);
-    res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+    // View increment failure must never block public article delivery
+    await articleRepository.incrementViews(article.id).catch(() => {});
+    res.set('Cache-Control', PUBLIC_ARTICLES_CDN_CACHE);
     res.json({ article });
   } catch (err) {
+    res.set('Cache-Control', 'no-store');
     if (isFirestoreAvailabilityError(err)) {
       logEvent('error', 'api', 'Firestore unavailable while fetching article', {
         error: sanitizeFirestoreError(err),

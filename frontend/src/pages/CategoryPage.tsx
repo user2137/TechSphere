@@ -78,6 +78,7 @@ export function CategoryPage() {
   }, [data?.pages]);
 
   const totalCount = data?.pages[0]?.total ?? articles.length;
+  const isShowingStale = Boolean(data?.pages.some((p) => p.isStale));
 
   if (!category) {
     return (
@@ -151,6 +152,12 @@ export function CategoryPage() {
       </header>
 
       {isLoading && <FeedSkeleton count={6} />}
+
+      {isShowingStale && !isLoading && !isError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2 text-xs font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
+          Showing previously updated news. Live updates will resume shortly.
+        </div>
+      )}
 
       {isError && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">

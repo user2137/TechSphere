@@ -26,6 +26,7 @@ app.use(
   cors({
     origin: env.FRONTEND_URL.split(',').map((o) => o.trim().replace(/\/$/, '')),
     credentials: true,
+    exposedHeaders: ['X-TechSphere-Stale'],
   })
 );
 app.use(express.json({ limit: '1mb' }));

@@ -70,6 +70,7 @@ export function HomePage() {
   }, [data?.pages]);
 
   const totalCount = data?.pages[0]?.total ?? articles.length;
+  const isShowingStale = Boolean(data?.pages.some((p) => p.isStale));
 
   const featured =
     articles.filter((a) => a.isFeatured).length > 0
@@ -126,6 +127,12 @@ export function HomePage() {
         </div>
 
         {/* Error State */}
+        {isShowingStale && !isLoading && !isError && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2 text-xs font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
+            Showing previously updated news. Live updates will resume shortly.
+          </div>
+        )}
+
         {isError && (
           <div className="flex flex-col items-center justify-center rounded-xl border border-red-200 bg-red-50 p-8 text-center dark:border-red-900 dark:bg-red-950/30">
             <AlertCircle className="h-8 w-8 text-red-600 dark:text-red-400" />

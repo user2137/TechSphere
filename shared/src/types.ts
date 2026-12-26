@@ -166,4 +166,5 @@ export interface PaginatedResponse<T> {
   page: number;
   pageSize: number;
   hasMore: boolean;
+  isStale?: boolean;
 }

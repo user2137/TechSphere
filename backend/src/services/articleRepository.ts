@@ -20,6 +20,7 @@ const NEWSLETTER_COL = 'newsletter_subscribers';
 const SYSTEM_STATE_COL = 'system_state';
 
 const CACHE_TTL_MS = 60_000;
+const STALE_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface AutomationState {
   lastSuccessfulIngestion?: string;
@@ -75,6 +76,12 @@ export function sanitizeFirestoreError(err: unknown): string {
 class ArticleRepository {
   private aiCallsToday = 0;
   private listCache = new Map<string, { expiresAt: number; value: PaginatedResponse<Article> }>();
+  private lastGoodListCache = new Map<
+    string,
+    { expiresAt: number; value: PaginatedResponse<Article> }
+  >();
+  private slugCache = new Map<string, { expiresAt: number; value: Article }>();
+  private lastGoodSlugCache = new Map<string, { expiresAt: number; value: Article }>();
   private cursorCache = new Map<string, { expiresAt: number; doc: QueryDocumentSnapshot }>();
   private sourcesCache: { expiresAt: number; value: NewsSource[] } | null = null;
   private dedupCache: { expiresAt: number; value: Article[] } | null = null;
@@ -85,6 +92,7 @@ class ArticleRepository {
 
   invalidateArticleCaches(): void {
     this.listCache.clear();
+    this.slugCache.clear();
     this.cursorCache.clear();
     this.dedupCache = null;
   }
@@ -183,94 +191,24 @@ class ArticleRepository {
     let result: PaginatedResponse<Article>;
 
     if (db) {
-      if (normalizedSearch) {
-        // Narrow by status/category in Firestore first, capped at 150 docs instead of 1200
-        let snap;
-        try {
-          const base = this.buildBaseQuery(db, status, categorySlug)
-            .orderBy('publishedAt', 'desc')
-            .limit(150);
-          snap = await base.get();
-        } catch (err) {
-          if (!isMissingIndexError(err)) throw err;
-          logEvent('warn', 'api', 'Missing Firestore index for search query; falling back to single-field query.');
-          snap = await db.collection(ARTICLES_COL).orderBy('publishedAt', 'desc').limit(150).get();
-        }
-
-        const filtered = this.filterAndSortInMemory(
-          snap.docs.map((d) => d.data() as Article),
-          { status, categorySlug, search: normalizedSearch, sort }
-        );
-        const total = filtered.length;
-        const start = (page - 1) * pageSize;
-        result = {
-          items: filtered.slice(start, start + pageSize),
-          total,
-          page,
-          pageSize,
-          hasMore: start + pageSize < total,
-        };
-      } else {
-        try {
-          const base = this.buildBaseQuery(db, status, categorySlug);
-          const ordered = this.applySort(base, sort);
-          const countPromise = base.count().get();
-
-          const filterKey = `${status}:${categorySlug || 'all'}:${sort}`;
-          let docsSnap;
-
-          if (page <= 1) {
-            docsSnap = await ordered.limit(pageSize).get();
-          } else {
-            const prevCursorKey = `${filterKey}:${page - 1}:${pageSize}`;
-            const cachedCursor = this.cursorCache.get(prevCursorKey);
-            let startAfterDoc =
-              cachedCursor && cachedCursor.expiresAt > now ? cachedCursor.doc : undefined;
-
-            if (!startAfterDoc) {
-              const offsetCount = (page - 1) * pageSize;
-              const skipSnap = await ordered.select('publishedAt').limit(offsetCount).get();
-              startAfterDoc = skipSnap.docs[skipSnap.docs.length - 1];
-            }
-
-            if (startAfterDoc) {
-              docsSnap = await ordered.startAfter(startAfterDoc).limit(pageSize).get();
-            } else {
-              docsSnap = await ordered.limit(0).get();
-            }
+      try {
+        if (normalizedSearch) {
+          // Narrow by status/category in Firestore first, capped at 150 docs instead of 1200
+          let snap;
+          try {
+            const base = this.buildBaseQuery(db, status, categorySlug)
+              .orderBy('publishedAt', 'desc')
+              .limit(150);
+            snap = await base.get();
+          } catch (err) {
+            if (!isMissingIndexError(err)) throw err;
+            logEvent('warn', 'api', 'Missing Firestore index for search query; falling back to single-field query.');
+            snap = await db.collection(ARTICLES_COL).orderBy('publishedAt', 'desc').limit(150).get();
           }
 
-          const total = (await countPromise).data().count;
-          const items = docsSnap.docs.map((doc) => doc.data() as Article);
-          if (docsSnap.docs.length > 0) {
-            this.cursorCache.set(`${filterKey}:${page}:${pageSize}`, {
-              expiresAt: now + CACHE_TTL_MS,
-              doc: docsSnap.docs[docsSnap.docs.length - 1],
-            });
-          }
-
-          result = {
-            items,
-            total,
-            page,
-            pageSize,
-            hasMore: (page - 1) * pageSize + items.length < total,
-          };
-        } catch (err) {
-          if (!isMissingIndexError(err)) throw err;
-          logEvent('warn', 'api', 'Missing Firestore composite index; using bounded fallback query.', {
-            status,
-            categorySlug: categorySlug || 'all',
-            sort,
-          });
-          const fallbackSnap = await db
-            .collection(ARTICLES_COL)
-            .orderBy('publishedAt', 'desc')
-            .limit(120)
-            .get();
           const filtered = this.filterAndSortInMemory(
-            fallbackSnap.docs.map((d) => d.data() as Article),
-            { status, categorySlug, sort }
+            snap.docs.map((d) => d.data() as Article),
+            { status, categorySlug, search: normalizedSearch, sort }
           );
           const total = filtered.length;
           const start = (page - 1) * pageSize;
@@ -281,7 +219,88 @@ class ArticleRepository {
             pageSize,
             hasMore: start + pageSize < total,
           };
+        } else {
+          try {
+            const base = this.buildBaseQuery(db, status, categorySlug);
+            const ordered = this.applySort(base, sort);
+            const countPromise = base.count().get();
+
+            const filterKey = `${status}:${categorySlug || 'all'}:${sort}`;
+            let docsSnap;
+
+            if (page <= 1) {
+              docsSnap = await ordered.limit(pageSize).get();
+            } else {
+              const prevCursorKey = `${filterKey}:${page - 1}:${pageSize}`;
+              const cachedCursor = this.cursorCache.get(prevCursorKey);
+              let startAfterDoc =
+                cachedCursor && cachedCursor.expiresAt > now ? cachedCursor.doc : undefined;
+
+              if (!startAfterDoc) {
+                const offsetCount = (page - 1) * pageSize;
+                const skipSnap = await ordered.select('publishedAt').limit(offsetCount).get();
+                startAfterDoc = skipSnap.docs[skipSnap.docs.length - 1];
+              }
+
+              if (startAfterDoc) {
+                docsSnap = await ordered.startAfter(startAfterDoc).limit(pageSize).get();
+              } else {
+                docsSnap = await ordered.limit(0).get();
+              }
+            }
+
+            const total = (await countPromise).data().count;
+            const items = docsSnap.docs.map((doc) => doc.data() as Article);
+            if (docsSnap.docs.length > 0) {
+              this.cursorCache.set(`${filterKey}:${page}:${pageSize}`, {
+                expiresAt: now + CACHE_TTL_MS,
+                doc: docsSnap.docs[docsSnap.docs.length - 1],
+              });
+            }
+
+            result = {
+              items,
+              total,
+              page,
+              pageSize,
+              hasMore: (page - 1) * pageSize + items.length < total,
+            };
+          } catch (err) {
+            if (!isMissingIndexError(err)) throw err;
+            logEvent('warn', 'api', 'Missing Firestore composite index; using bounded fallback query.', {
+              status,
+              categorySlug: categorySlug || 'all',
+              sort,
+            });
+            const fallbackSnap = await db
+              .collection(ARTICLES_COL)
+              .orderBy('publishedAt', 'desc')
+              .limit(120)
+              .get();
+            const filtered = this.filterAndSortInMemory(
+              fallbackSnap.docs.map((d) => d.data() as Article),
+              { status, categorySlug, sort }
+            );
+            const total = filtered.length;
+            const start = (page - 1) * pageSize;
+            result = {
+              items: filtered.slice(start, start + pageSize),
+              total,
+              page,
+              pageSize,
+              hasMore: start + pageSize < total,
+            };
+          }
         }
+      } catch (err) {
+        const lastGood = this.lastGoodListCache.get(cacheKey);
+        if (lastGood && lastGood.expiresAt > now) {
+          logEvent('warn', 'api', 'Serving warm stale article list after Firestore read error', {
+            error: sanitizeFirestoreError(err),
+          });
+          return { ...lastGood.value, isStale: true };
+        }
+        throw err;
       }
     } else {
       const filtered = this.filterAndSortInMemory(Array.from(memoryArticles.values()), {
@@ -302,6 +321,10 @@ class ArticleRepository {
     }
 
     this.listCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, value: result });
+    this.lastGoodListCache.set(cacheKey, {
+      expiresAt: now + STALE_FALLBACK_TTL_MS,
+      value: result,
+    });
     return result;
   }
 
@@ -329,11 +352,28 @@ class ArticleRepository {
   }
 
   async getBySlug(slug: string): Promise<Article | null> {
+    const now = Date.now();
+    const cached = this.slugCache.get(slug);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
+
     const db = getDb();
     if (db) {
-      const snap = await db.collection(ARTICLES_COL).where('slug', '==', slug).limit(1).get();
-      if (snap.empty) return null;
-      return snap.docs[0].data() as Article;
+      try {
+        const snap = await db.collection(ARTICLES_COL).where('slug', '==', slug).limit(1).get();
+        if (snap.empty) return null;
+        const found = snap.docs[0].data() as Article;
+        this.slugCache.set(slug, { expiresAt: now + CACHE_TTL_MS, value: found });
+        this.lastGoodSlugCache.set(slug, { expiresAt: now + STALE_FALLBACK_TTL_MS, value: found });
+        return found;
+      } catch (err) {
+        const lastGood = this.lastGoodSlugCache.get(slug);
+        if (lastGood && lastGood.expiresAt > now) {
+          return lastGood.value;
+        }
+        throw err;
+      }
     }
     for (const article of memoryArticles.values()) {
       if (article.slug === slug) return article;
@@ -432,7 +472,6 @@ class ArticleRepository {
     const db = getDb();
     if (db) {
       await db.collection(ARTICLES_COL).doc(id).update({ views: FieldValue.increment(1) });
-      this.listCache.clear();
       return;
     }
     const existing = await this.getById(id);

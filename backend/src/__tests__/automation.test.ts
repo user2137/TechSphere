@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import http from 'http';
+import app from '../index';
 import { evaluateTechRelevance } from '../services/relevanceFilter';
 import { classifyGeminiError } from '../services/geminiService';
 import { aiQueueService } from '../services/aiQueueService';
@@ -208,5 +210,69 @@ describe('ArticleRepository Performance, Pagination, Cache & Health', () => {
     const health = await articleRepository.checkFirestoreHealth();
     expect(health.initialized).toBe(false);
     expect(health.reachable).toBe(false);
+  });
+});
+
+async function withServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  try {
+    await fn(`http://127.0.0.1:${addr.port}`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+describe('Global Shared CDN Cache Headers & 503 Protection', () => {
+  it('sets public s-maxage + stale-if-error on successful /api/articles and /api/categories', async () => {
+    await withServer(async (base) => {
+      const catRes = await fetch(`${base}/api/categories`);
+      expect(catRes.status).toBe(200);
+      expect(catRes.headers.get('cache-control')).toContain('public');
+      expect(catRes.headers.get('cache-control')).toContain('stale-if-error=86400');
+
+      const artRes = await fetch(`${base}/api/articles?pageSize=5`);
+      expect(artRes.status).toBe(200);
+      expect(artRes.headers.get('cache-control')).toBe(
+        'public, max-age=0, s-maxage=1800, stale-while-revalidate=3600, stale-if-error=86400'
+      );
+    });
+  });
+
+  it('sets X-TechSphere-Stale when serving warm stale data', async () => {
+    const spy = vi.spyOn(articleRepository, 'listArticles').mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 5,
+      hasMore: false,
+      isStale: true,
+    });
+    try {
+      await withServer(async (base) => {
+        const res = await fetch(`${base}/api/articles?pageSize=5`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get('x-techsphere-stale')).toBe('1');
+        expect(res.headers.get('cache-control')).toContain('stale-if-error=86400');
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('returns 503 with Cache-Control: no-store when Firestore quota is exceeded', async () => {
+    const spy = vi
+      .spyOn(articleRepository, 'listArticles')
+      .mockRejectedValueOnce(new Error('8 RESOURCE_EXHAUSTED: Quota exceeded'));
+    try {
+      await withServer(async (base) => {
+        const res = await fetch(`${base}/api/articles?pageSize=5`);
+        expect(res.status).toBe(503);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

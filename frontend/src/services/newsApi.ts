@@ -8,6 +8,30 @@ import {
 } from '@techsphere/shared';
 
 const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api' : '/api');
+const SECONDARY_CACHE_PREFIX = 'techsphere_fallback_v1:';
+
+function saveSecondaryFallback<T>(key: string, data: T): void {
+  try {
+    localStorage.setItem(
+      `${SECONDARY_CACHE_PREFIX}${key}`,
+      JSON.stringify({ savedAt: Date.now(), data })
+    );
+  } catch {
+    // Ignore quota/storage errors in private browsing
+  }
+}
+
+function readSecondaryFallback<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(`${SECONDARY_CACHE_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt: number; data: T };
+    if (Date.now() - parsed.savedAt > 24 * 60 * 60 * 1000) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
 
 export interface ArticleQueryOptions {
   categorySlug?: string;
@@ -29,11 +53,33 @@ export async function fetchArticles(
   if (options.page) params.set('page', String(options.page));
   if (options.pageSize) params.set('pageSize', String(options.pageSize));
 
-  const res = await fetch(`${API_BASE}/articles?${params.toString()}`);
-  if (!res.ok) {
-    throw new Error(`Failed to fetch articles (${res.status})`);
+  const queryString = params.toString();
+  try {
+    const res = await fetch(`${API_BASE}/articles?${queryString}`);
+    if (!res.ok) {
+      const fallback = readSecondaryFallback<PaginatedResponse<Article>>(queryString);
+      if (fallback && fallback.items.length > 0) {
+        return { ...fallback, isStale: true };
+      }
+      throw new Error(`Failed to fetch articles (${res.status})`);
+    }
+    const payload = (await res.json()) as PaginatedResponse<Article>;
+    const headerStale = res.headers.get('X-TechSphere-Stale') === '1';
+    const finalPayload: PaginatedResponse<Article> = {
+      ...payload,
+      isStale: Boolean(payload.isStale || headerStale),
+    };
+    if (!finalPayload.isStale && finalPayload.items.length > 0) {
+      saveSecondaryFallback(queryString, finalPayload);
+    }
+    return finalPayload;
+  } catch (err) {
+    const fallback = readSecondaryFallback<PaginatedResponse<Article>>(queryString);
+    if (fallback && fallback.items.length > 0) {
+      return { ...fallback, isStale: true };
+    }
+    throw err;
   }
-  return (await res.json()) as PaginatedResponse<Article>;
 }
 
 export async function fetchArticleBySlug(slug: string): Promise<Article | null> {
