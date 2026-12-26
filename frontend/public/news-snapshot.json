@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-26T12:07:21.711Z",
-  "lastSuccessfulCollectionAt": "2026-12-26T02:31:36.748Z",
+  "generatedAt": "2026-12-26T17:48:06.763Z",
+  "lastSuccessfulCollectionAt": "2026-12-26T12:54:22.409Z",
   "totalArticles": 103,
   "articles": [
     {
@@ -46,7 +46,7 @@
       "isBreaking": false,
       "isFeatured": true,
       "isTrending": true,
-      "views": 4,
+      "views": 5,
       "crossSourceCount": 1,
       "relatedSources": [],
       "aiMetadata": {
