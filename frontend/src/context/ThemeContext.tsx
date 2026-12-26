@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useLayoutEffect, useState } from 'react';
 
 type Theme = 'light' | 'dark';
 
@@ -20,28 +20,36 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
-    if (theme === 'dark') {
+    const isDark = theme === 'dark';
+    const headerColor = isDark ? '#111114' : '#ffffff';
+    const pageColor = isDark ? '#09090b' : '#fafaf9';
+
+    if (isDark) {
       root.classList.add('dark');
       root.style.colorScheme = 'dark';
     } else {
       root.classList.remove('dark');
       root.style.colorScheme = 'light';
     }
-    const headerColor = theme === 'dark' ? '#111114' : '#ffffff';
-    let themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (!themeMeta) {
-      themeMeta = document.createElement('meta');
-      themeMeta.setAttribute('name', 'theme-color');
-      document.head.appendChild(themeMeta);
+
+    // Set synchronous inline backgrounds so iOS Safari compositor never flashes the previous theme
+    root.style.backgroundColor = headerColor;
+    if (document.body) {
+      document.body.style.backgroundColor = pageColor;
     }
-    themeMeta.removeAttribute('media');
+
+    // Recreate theme-color meta node so iOS Safari always repaints the status bar / cutout immediately
+    document.querySelectorAll('meta[name="theme-color"]').forEach((el) => el.remove());
+    const themeMeta = document.createElement('meta');
+    themeMeta.setAttribute('name', 'theme-color');
     themeMeta.setAttribute('content', headerColor);
+    document.head.appendChild(themeMeta);
 
     const statusBarMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
     if (statusBarMeta) {
-      statusBarMeta.setAttribute('content', theme === 'dark' ? 'black-translucent' : 'default');
+      statusBarMeta.setAttribute('content', isDark ? 'black-translucent' : 'default');
     }
 
     localStorage.setItem(THEME_STORAGE_KEY, theme);

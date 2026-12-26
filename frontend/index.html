@@ -10,6 +10,21 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#ffffff" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('techsphere_theme');
+          var dark = t === 'dark' || (!t && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var c = dark ? '#111114' : '#ffffff';
+          var r = document.documentElement;
+          if (dark) r.classList.add('dark');
+          r.style.colorScheme = dark ? 'dark' : 'light';
+          r.style.backgroundColor = c;
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', c);
+        } catch (e) {}
+      })();
+    </script>
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>TechSphere — One World. Every Technology. Every Language.</title>
     <meta
