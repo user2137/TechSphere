@@ -79,23 +79,23 @@ export function LegalPage({ type }: LegalPageProps) {
         <span className="text-xs text-[var(--text-muted)]">Last updated: December 2026</span>
       </div>
 
-      {/* Navigation Pills between Legal Docs (Single horizontal row) */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar swipe-rail pb-1">
+      {/* Navigation Pills between Legal Docs (Contact prioritized, zero text clipping on mobile) */}
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
         {(
           [
+            { id: 'contact', path: '/contact', label: 'Contact' },
             { id: 'terms', path: '/terms', label: 'Terms & Conditions' },
             { id: 'privacy', path: '/privacy', label: 'Privacy Policy' },
-            { id: 'disclaimer', path: '/disclaimer', label: 'Editorial & AI Disclaimer' },
-            { id: 'contact', path: '/contact', label: 'Contact' },
+            { id: 'disclaimer', path: '/disclaimer', label: 'AI & Editorial Disclaimer' },
           ] as const
         ).map((tab) => (
           <Link
             key={tab.id}
             to={tab.path}
-            className={`shrink-0 whitespace-nowrap snap-start rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`flex items-center justify-center rounded-lg px-3 py-2 text-center text-xs font-semibold leading-tight transition-colors sm:py-1.5 sm:whitespace-nowrap ${
               type === tab.id
                 ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
-                : 'border border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
+                : 'border border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
             {tab.label}

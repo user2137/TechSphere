@@ -214,6 +214,13 @@ export function Navbar() {
             </div>
             <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
               <Link
+                to="/contact"
+                onClick={() => setMobileMenuOpen(false)}
+                className="font-semibold text-sky-700 hover:underline dark:text-sky-400"
+              >
+                Contact
+              </Link>
+              <Link
                 to="/terms"
                 onClick={() => setMobileMenuOpen(false)}
                 className="hover:text-[var(--text-primary)]"
