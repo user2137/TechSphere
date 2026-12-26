@@ -24,9 +24,26 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const root = document.documentElement;
     if (theme === 'dark') {
       root.classList.add('dark');
+      root.style.colorScheme = 'dark';
     } else {
       root.classList.remove('dark');
+      root.style.colorScheme = 'light';
     }
+    const headerColor = theme === 'dark' ? '#111114' : '#ffffff';
+    let themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (!themeMeta) {
+      themeMeta = document.createElement('meta');
+      themeMeta.setAttribute('name', 'theme-color');
+      document.head.appendChild(themeMeta);
+    }
+    themeMeta.removeAttribute('media');
+    themeMeta.setAttribute('content', headerColor);
+
+    const statusBarMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (statusBarMeta) {
+      statusBarMeta.setAttribute('content', theme === 'dark' ? 'black-translucent' : 'default');
+    }
+
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
 
