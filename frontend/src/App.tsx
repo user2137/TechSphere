@@ -27,7 +27,9 @@ function HomeOnlyFooter() {
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 1000 * 60 * 3,
+      staleTime: 1000 * 60 * 15,
+      refetchInterval: 1000 * 60 * 20,
+      refetchOnWindowFocus: false,
       retry: 1,
     },
   },

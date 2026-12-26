@@ -2,16 +2,16 @@ name: TechSphere Serverless Automation
 
 on:
   schedule:
-    # Process AI queue every 15 minutes
-    - cron: '*/15 * * * *'
-    # Collect RSS feeds every 30 minutes
-    - cron: '0,30 * * * *'
+    # Collect RSS feeds every 3 hours (at :10 past the hour, 8 runs/day)
+    - cron: '10 */3 * * *'
+    # Process AI queue every 30 minutes (at :25 and :55, staggered away from RSS collection, 48 runs/day)
+    - cron: '25,55 * * * *'
   workflow_dispatch:
 
 jobs:
   collect-rss:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0,30 * * * *' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '10 */3 * * *' }}
     env:
       BASE_URL: ${{ vars.TECHSPHERE_URL || secrets.TECHSPHERE_URL || secrets.SITE_URL || 'https://techsphere-zeta.vercel.app' }}
     steps:
@@ -25,7 +25,7 @@ jobs:
 
   process-ai-queue:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '*/15 * * * *' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '25,55 * * * *' }}
     env:
       BASE_URL: ${{ vars.TECHSPHERE_URL || secrets.TECHSPHERE_URL || secrets.SITE_URL || 'https://techsphere-zeta.vercel.app' }}
     steps:

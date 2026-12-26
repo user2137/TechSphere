@@ -2,10 +2,6 @@
   "buildCommand": "npm run build",
   "outputDirectory": "frontend/dist",
   "functions": { "api/index.js": { "maxDuration": 300 } },
-  "crons": [
-    { "path": "/api/cron/collect", "schedule": "30 0 * * *" },
-    { "path": "/api/cron/process-ai", "schedule": "45 0 * * *" }
-  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/(sitemap.xml|robots.txt)", "destination": "/api/index" },

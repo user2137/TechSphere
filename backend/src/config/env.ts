@@ -42,7 +42,7 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((v) => v !== 'false'),
-  INGESTION_CRON: z.string().default('*/30 * * * *'),
+  INGESTION_CRON: z.string().default('10 */3 * * *'),
   AUTO_PUBLISH_MIN_CONFIDENCE: z.coerce.number().min(0).max(1).default(0.75),
 });
 
