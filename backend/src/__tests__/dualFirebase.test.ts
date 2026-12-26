@@ -4,6 +4,7 @@ import { Article } from '@techsphere/shared';
 import * as firebaseCfg from '../config/firebase';
 import { env } from '../config/env';
 import { articleRepository, isEligibleFailoverError } from '../services/articleRepository';
+import { newsDbCoordinator } from '../services/newsDbCoordinator';
 import { replicationService } from '../services/replicationService';
 import app from '../index';
 
@@ -181,7 +182,8 @@ describe('Dual-Firebase Articles Replication & Failover', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     articleRepository.invalidateArticleCaches();
-    // Reset cooldown via check or timer mock
+    newsDbCoordinator.resetForTests();
+    replicationService.resetForTests();
     env.ENABLE_SECONDARY_REPLICATION = false;
     env.ENABLE_SECONDARY_FAILOVER = false;
   });

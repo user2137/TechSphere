@@ -18,7 +18,15 @@ import {
 } from '../config/firebase';
 import { DEFAULT_NEWS_SOURCES } from '../config/sources';
 import { getRecentLogs, logEvent } from '../utils/logger';
+import {
+  DbRole,
+  isEligibleFailoverError,
+  newsDbCoordinator,
+  sanitizeFirestoreError,
+} from './newsDbCoordinator';
 import { replicationService } from './replicationService';
+
+export { isEligibleFailoverError, sanitizeFirestoreError };
 
 const ARTICLES_COL = 'articles';
 const SOURCES_COL = 'sources';
@@ -28,33 +36,6 @@ const SYSTEM_STATE_COL = 'system_state';
 
 const CACHE_TTL_MS = 60_000;
 const STALE_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
-const PRIMARY_COOLDOWN_MS = 5 * 60 * 1000;
-
-export function isEligibleFailoverError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') {
-    const msg = String(err).toLowerCase();
-    return (
-      msg.includes('resource_exhausted') ||
-      msg.includes('quota') ||
-      msg.includes('unavailable') ||
-      msg.includes('deadline_exceeded')
-    );
-  }
-  const code = (err as { code?: unknown }).code;
-  // gRPC codes: 4=DEADLINE_EXCEEDED, 8=RESOURCE_EXHAUSTED, 13=INTERNAL, 14=UNAVAILABLE
-  if (code === 4 || code === 8 || code === 13 || code === 14) {
-    return true;
-  }
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return (
-    msg.includes('resource_exhausted') ||
-    msg.includes('quota') ||
-    msg.includes('unavailable') ||
-    msg.includes('deadline_exceeded') ||
-    msg.includes('econnreset') ||
-    msg.includes('etimedout')
-  );
-}
 
 export interface AutomationState {
   lastSuccessfulIngestion?: string;
@@ -96,17 +77,6 @@ function isMissingIndexError(err: unknown): boolean {
   return code === 9 || msg.toLowerCase().includes('requires an index');
 }
 
-export function sanitizeFirestoreError(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (msg.toLowerCase().includes('resource_exhausted') || msg.toLowerCase().includes('quota')) {
-    return 'Firestore quota exceeded';
-  }
-  if (msg.toLowerCase().includes('permission_denied')) {
-    return 'Firestore permission denied';
-  }
-  return msg.split('\n')[0].slice(0, 160);
-}
-
 class ArticleRepository {
   private aiCallsToday = 0;
   private listCache = new Map<string, { expiresAt: number; value: PaginatedResponse<Article> }>();
@@ -119,29 +89,17 @@ class ArticleRepository {
   private cursorCache = new Map<string, { expiresAt: number; doc: QueryDocumentSnapshot }>();
   private sourcesCache: { expiresAt: number; value: NewsSource[] } | null = null;
   private dedupCache: { expiresAt: number; value: Article[] } | null = null;
-  private primaryCooldownUntil = 0;
 
   isPrimaryInCooldown(): boolean {
-    if (this.primaryCooldownUntil === 0) return false;
-    if (Date.now() >= this.primaryCooldownUntil) {
-      this.primaryCooldownUntil = 0;
-      return false;
-    }
-    return true;
+    return newsDbCoordinator.isPrimaryInCooldown();
   }
 
   private tripPrimaryCooldown(err: unknown): void {
-    this.primaryCooldownUntil = Date.now() + PRIMARY_COOLDOWN_MS;
-    logEvent('warn', 'api', 'Primary Firestore circuit opened for 5m; failing over to Secondary if enabled.', {
-      error: sanitizeFirestoreError(err),
-    });
+    newsDbCoordinator.tripCooldown('primary', err);
   }
 
   private resetPrimaryCooldown(): void {
-    if (this.primaryCooldownUntil !== 0) {
-      this.primaryCooldownUntil = 0;
-      logEvent('info', 'api', 'Primary Firestore recovered; failing back to Primary.');
-    }
+    newsDbCoordinator.recordSuccess('primary');
   }
 
   incrementAiCalls(count = 1): void {
@@ -468,15 +426,35 @@ class ArticleRepository {
       return [...this.dedupCache.value];
     }
 
-    const db = getDb();
+    const active = newsDbCoordinator.getActiveNewsDb();
     let items: Article[];
-    if (db) {
-      const snap = await db
-        .collection(ARTICLES_COL)
-        .orderBy('collectedAt', 'desc')
-        .limit(200)
-        .get();
-      items = snap.docs.map((d) => d.data() as Article);
+    if (active) {
+      try {
+        const snap = await active.db
+          .collection(ARTICLES_COL)
+          .orderBy('collectedAt', 'desc')
+          .limit(200)
+          .get();
+        newsDbCoordinator.recordSuccess(active.role);
+        items = snap.docs.map((d) => d.data() as Article);
+      } catch (err) {
+        if (isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const peer = newsDbCoordinator.getActiveNewsDb();
+          if (peer && peer.role !== active.role) {
+            const snap = await peer.db
+              .collection(ARTICLES_COL)
+              .orderBy('collectedAt', 'desc')
+              .limit(200)
+              .get();
+            items = snap.docs.map((d) => d.data() as Article);
+          } else {
+            items = Array.from(memoryArticles.values());
+          }
+        } else {
+          throw err;
+        }
+      }
     } else {
       items = Array.from(memoryArticles.values());
     }
@@ -556,10 +534,23 @@ class ArticleRepository {
 
   async getById(id: string): Promise<Article | null> {
     const mem = memoryArticles.get(id);
-    const db = getDb();
-    if (db) {
-      const doc = await db.collection(ARTICLES_COL).doc(id).get();
-      return doc.exists ? (doc.data() as Article) : null;
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      try {
+        const doc = await active.db.collection(ARTICLES_COL).doc(id).get();
+        newsDbCoordinator.recordSuccess(active.role);
+        return doc.exists ? (doc.data() as Article) : null;
+      } catch (err) {
+        if (isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const fallback = newsDbCoordinator.getActiveNewsDb();
+          if (fallback && fallback.role !== active.role) {
+            const doc = await fallback.db.collection(ARTICLES_COL).doc(id).get();
+            return doc.exists ? (doc.data() as Article) : null;
+          }
+        }
+        throw err;
+      }
     }
     return mem ?? null;
   }
@@ -574,25 +565,32 @@ class ArticleRepository {
     const memMatch = memoryArticles.get(deterministicId);
     if (memMatch) return memMatch;
 
-    const db = getDb();
-    if (db) {
-      // Direct O(1) document lookup first
-      const directDoc = await db.collection(ARTICLES_COL).doc(deterministicId).get();
-      if (directDoc.exists) {
-        const data = directDoc.data() as Article;
-        memoryArticles.set(data.id, data);
-        return data;
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      try {
+        const directDoc = await active.db.collection(ARTICLES_COL).doc(deterministicId).get();
+        newsDbCoordinator.recordSuccess(active.role);
+        if (directDoc.exists) {
+          const data = directDoc.data() as Article;
+          memoryArticles.set(data.id, data);
+          return data;
+        }
+        return null;
+      } catch (err) {
+        if (isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const fallback = newsDbCoordinator.getActiveNewsDb();
+          if (fallback && fallback.role !== active.role) {
+            const directDoc = await fallback.db.collection(ARTICLES_COL).doc(deterministicId).get();
+            if (directDoc.exists) {
+              const data = directDoc.data() as Article;
+              memoryArticles.set(data.id, data);
+              return data;
+            }
+          }
+        }
+        return null;
       }
-
-      const snap = await db
-        .collection(ARTICLES_COL)
-        .where('canonicalUrl', '==', canonicalUrl)
-        .limit(1)
-        .get();
-      if (snap.empty) return null;
-      const found = snap.docs[0].data() as Article;
-      memoryArticles.set(found.id, found);
-      return found;
     }
 
     for (const article of memoryArticles.values()) {
@@ -601,22 +599,54 @@ class ArticleRepository {
     return null;
   }
 
-  async saveArticle(article: Article): Promise<Article> {
-    const db = getDb();
-    if (db) {
-      await db.collection(ARTICLES_COL).doc(article.id).set(article, { merge: true });
+  async saveArticle(
+    article: Article,
+    options: { skipReplication?: boolean; targetRole?: DbRole } = {}
+  ): Promise<Article> {
+    const active = options.targetRole
+      ? (() => {
+          const db = newsDbCoordinator.getDbByRole(options.targetRole);
+          return db ? { role: options.targetRole, db } : null;
+        })()
+      : newsDbCoordinator.getActiveNewsDb();
+
+    let writtenRole: DbRole = 'primary';
+
+    if (active) {
+      try {
+        await active.db.collection(ARTICLES_COL).doc(article.id).set(article, { merge: true });
+        newsDbCoordinator.recordSuccess(active.role);
+        writtenRole = active.role;
+      } catch (err) {
+        if (!options.targetRole && isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const fallback = newsDbCoordinator.getActiveNewsDb();
+          if (fallback && fallback.role !== active.role) {
+            await fallback.db.collection(ARTICLES_COL).doc(article.id).set(article, { merge: true });
+            newsDbCoordinator.recordSuccess(fallback.role);
+            writtenRole = fallback.role;
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
     }
+
     memoryArticles.set(article.id, article);
     this.invalidateArticleCaches();
-    // Idempotent one-way replication to Secondary (published only; unpublished deleted from Secondary)
-    await replicationService.replicateArticleState(article);
+
+    if (!options.skipReplication) {
+      await replicationService.replicateArticleState(article, writtenRole);
+    }
     return article;
   }
 
   async deleteArticle(id: string): Promise<void> {
-    const db = getDb();
-    if (db) {
-      await db.collection(ARTICLES_COL).doc(id).delete();
+    const primary = getDb();
+    if (primary && !newsDbCoordinator.isPrimaryInCooldown()) {
+      await primary.collection(ARTICLES_COL).doc(id).delete();
     }
     memoryArticles.delete(id);
     this.invalidateArticleCaches();
@@ -672,17 +702,18 @@ class ArticleRepository {
       return this.sourcesCache.value;
     }
 
-    const db = getDb();
-    if (db) {
-      const snap = await db.collection(SOURCES_COL).get();
-      let result: NewsSource[];
-      if (snap.empty) {
-        await Promise.all(
-          DEFAULT_NEWS_SOURCES.map((s) => db.collection(SOURCES_COL).doc(s.id).set(s))
-        );
-        sourcesSyncedThisBoot = true;
-        result = DEFAULT_NEWS_SOURCES;
-      } else {
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      const readFromDb = async (db: FirebaseFirestore.Firestore, role: DbRole) => {
+        const snap = await db.collection(SOURCES_COL).get();
+        newsDbCoordinator.recordSuccess(role);
+        if (snap.empty) {
+          await Promise.all(
+            DEFAULT_NEWS_SOURCES.map((s) => db.collection(SOURCES_COL).doc(s.id).set(s))
+          );
+          sourcesSyncedThisBoot = true;
+          return DEFAULT_NEWS_SOURCES;
+        }
         const existing = snap.docs.map((d) => d.data() as NewsSource);
         if (!sourcesSyncedThisBoot) {
           sourcesSyncedThisBoot = true;
@@ -692,16 +723,28 @@ class ArticleRepository {
             await Promise.all(
               missing.map((s) => db.collection(SOURCES_COL).doc(s.id).set(s, { merge: true }))
             );
-            result = [...existing, ...missing];
-          } else {
-            result = existing;
+            return [...existing, ...missing];
           }
-        } else {
-          result = existing;
         }
+        return existing;
+      };
+
+      try {
+        const result = await readFromDb(active.db, active.role);
+        this.sourcesCache = { expiresAt: now + CACHE_TTL_MS, value: result };
+        return result;
+      } catch (err) {
+        if (isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const fallback = newsDbCoordinator.getActiveNewsDb();
+          if (fallback && fallback.role !== active.role) {
+            const result = await readFromDb(fallback.db, fallback.role);
+            this.sourcesCache = { expiresAt: now + CACHE_TTL_MS, value: result };
+            return result;
+          }
+        }
+        return DEFAULT_NEWS_SOURCES;
       }
-      this.sourcesCache = { expiresAt: now + CACHE_TTL_MS, value: result };
-      return result;
     }
     return Array.from(memorySources.values());
   }
@@ -754,6 +797,7 @@ class ArticleRepository {
     const start = Date.now();
     try {
       await secondary.collection(ARTICLES_COL).limit(1).get();
+      newsDbCoordinator.recordSuccess('secondary');
       return {
         initialized: true,
         reachable: true,
@@ -784,18 +828,26 @@ class ArticleRepository {
         : { lastAiProcessingAt: now, lastAiResult: summary };
 
     Object.assign(memoryAutomationState, patch);
-    const db = getDb();
-    if (db) {
-      await db.collection(SYSTEM_STATE_COL).doc('automation').set(patch, { merge: true });
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      await active.db
+        .collection(SYSTEM_STATE_COL)
+        .doc('automation')
+        .set(patch, { merge: true })
+        .catch(() => {});
     }
   }
 
   async getAutomationState(): Promise<AutomationState> {
-    const db = getDb();
-    if (db) {
-      const doc = await db.collection(SYSTEM_STATE_COL).doc('automation').get();
-      if (doc.exists) {
-        return doc.data() as AutomationState;
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      try {
+        const doc = await active.db.collection(SYSTEM_STATE_COL).doc('automation').get();
+        if (doc.exists) {
+          return doc.data() as AutomationState;
+        }
+      } catch {
+        // Fallback to memory state
       }
     }
     return { ...memoryAutomationState };
@@ -804,21 +856,45 @@ class ArticleRepository {
   async acquireAutomationLock(lockName: string, ttlMs: number, ownerId: string): Promise<boolean> {
     const now = Date.now();
     const expiresAt = now + ttlMs;
-    const db = getDb();
+    const active = newsDbCoordinator.getActiveNewsDb();
 
-    if (db) {
-      const ref = db.collection(SYSTEM_STATE_COL).doc(`lock_${lockName}`);
-      return db.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
-        if (snap.exists) {
-          const data = snap.data() as { ownerId?: string; expiresAt?: number };
-          if (data.expiresAt && data.expiresAt > now && data.ownerId !== ownerId) {
-            return false;
+    if (active) {
+      const ref = active.db.collection(SYSTEM_STATE_COL).doc(`lock_${lockName}`);
+      try {
+        const acquired = await active.db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (snap.exists) {
+            const data = snap.data() as { ownerId?: string; expiresAt?: number };
+            if (data.expiresAt && data.expiresAt > now && data.ownerId !== ownerId) {
+              return false;
+            }
+          }
+          tx.set(ref, { ownerId, expiresAt, acquiredAt: new Date(now).toISOString() });
+          return true;
+        });
+        newsDbCoordinator.recordSuccess(active.role);
+        return acquired;
+      } catch (err) {
+        if (isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const fallback = newsDbCoordinator.getActiveNewsDb();
+          if (fallback && fallback.role !== active.role) {
+            const fbRef = fallback.db.collection(SYSTEM_STATE_COL).doc(`lock_${lockName}`);
+            return fallback.db.runTransaction(async (tx) => {
+              const snap = await tx.get(fbRef);
+              if (snap.exists) {
+                const data = snap.data() as { ownerId?: string; expiresAt?: number };
+                if (data.expiresAt && data.expiresAt > now && data.ownerId !== ownerId) {
+                  return false;
+                }
+              }
+              tx.set(fbRef, { ownerId, expiresAt, acquiredAt: new Date(now).toISOString() });
+              return true;
+            });
           }
         }
-        tx.set(ref, { ownerId, expiresAt, acquiredAt: new Date(now).toISOString() });
-        return true;
-      });
+        return false;
+      }
     }
 
     const existing = memoryLocks.get(lockName);
@@ -830,15 +906,17 @@ class ArticleRepository {
   }
 
   async releaseAutomationLock(lockName: string, ownerId: string): Promise<void> {
-    const db = getDb();
-    if (db) {
-      const ref = db.collection(SYSTEM_STATE_COL).doc(`lock_${lockName}`);
-      await db.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
-        if (snap.exists && (snap.data() as { ownerId?: string }).ownerId === ownerId) {
-          tx.delete(ref);
-        }
-      });
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      const ref = active.db.collection(SYSTEM_STATE_COL).doc(`lock_${lockName}`);
+      await active.db
+        .runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (snap.exists && (snap.data() as { ownerId?: string }).ownerId === ownerId) {
+            tx.delete(ref);
+          }
+        })
+        .catch(() => {});
       return;
     }
     const existing = memoryLocks.get(lockName);
@@ -848,9 +926,15 @@ class ArticleRepository {
   }
 
   async saveSource(source: NewsSource): Promise<NewsSource> {
-    const db = getDb();
-    if (db) {
-      await db.collection(SOURCES_COL).doc(source.id).set(source, { merge: true });
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      await active.db
+        .collection(SOURCES_COL)
+        .doc(source.id)
+        .set(source, { merge: true })
+        .catch((err) => {
+          if (isEligibleFailoverError(err)) newsDbCoordinator.tripCooldown(active.role, err);
+        });
     }
     memorySources.set(source.id, source);
     this.invalidateSourcesCache();
@@ -858,9 +942,15 @@ class ArticleRepository {
   }
 
   async deleteSource(id: string): Promise<void> {
-    const db = getDb();
-    if (db) {
-      await db.collection(SOURCES_COL).doc(id).delete();
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      await active.db
+        .collection(SOURCES_COL)
+        .doc(id)
+        .delete()
+        .catch((err) => {
+          if (isEligibleFailoverError(err)) newsDbCoordinator.tripCooldown(active.role, err);
+        });
     }
     memorySources.delete(id);
     this.invalidateSourcesCache();

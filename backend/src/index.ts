@@ -3,7 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { env } from './config/env';
-import { initFirebase, isFirebaseReady } from './config/firebase';
+import { initFirebase, isFirebaseReady, isSecondaryFirebaseReady } from './config/firebase';
 import { logEvent } from './utils/logger';
 import articlesRouter from './routes/articles';
 import authRouter from './routes/auth';
@@ -15,6 +15,7 @@ import { articleRepository } from './services/articleRepository';
 import { collectorService } from './services/collectorService';
 import { aiQueueService } from './services/aiQueueService';
 import { geminiService } from './services/geminiService';
+import { newsDbCoordinator } from './services/newsDbCoordinator';
 import { replicationService } from './services/replicationService';
 
 initFirebase();
@@ -64,9 +65,19 @@ app.get('/api/health', async (req, res) => {
   const secondaryFailoverHealthy =
     secondaryFirestoreHealth.failoverEnabled && secondaryFirestoreHealth.reachable;
   const isHealthy = primaryHealthy || secondaryFailoverHealthy;
+  const circuit = newsDbCoordinator.getCircuitStatus();
 
   res.status(isHealthy ? 200 : 503).json({
-    status: primaryHealthy ? 'ok' : secondaryFailoverHealthy ? 'failover' : 'degraded',
+    status:
+      circuit.operatingMode === 'normal'
+        ? 'ok'
+        : circuit.operatingMode === 'secondary_failover' ||
+            circuit.operatingMode === 'primary_recovery'
+          ? 'failover'
+          : 'degraded',
+    operatingMode: circuit.operatingMode,
+    activeNewsDatabase: circuit.activeNewsDatabase,
+    circuitBreaker: circuit,
     service: 'techsphere-backend',
     environment: process.env.VERCEL ? 'vercel-serverless' : env.NODE_ENV,
     firebaseInitialized: firestoreHealth.initialized,
@@ -89,9 +100,11 @@ app.get('/api/cron/collect', async (req, res, next) => {
     return;
   }
   try {
-    if (!isFirebaseReady()) throw new Error('Firebase is not configured');
+    if (!isFirebaseReady() && !isSecondaryFirebaseReady()) {
+      throw new Error('Firebase is not configured');
+    }
     const result = await collectorService.runIngestion(8);
-    res.json({ ok: true, result });
+    res.json({ ok: true, activeNewsDatabase: newsDbCoordinator.getActiveNewsDb()?.role ?? 'none', result });
   } catch (err) {
     next(err);
   }
@@ -104,11 +117,18 @@ app.get('/api/cron/process-ai', async (req, res, next) => {
     return;
   }
   try {
-    if (!isFirebaseReady()) throw new Error('Firebase is not configured');
+    if (!isFirebaseReady() && !isSecondaryFirebaseReady()) {
+      throw new Error('Firebase is not configured');
+    }
     const result = await aiQueueService.processBatch(env.AI_QUEUE_BATCH_SIZE, 200_000);
     const reconcile = await replicationService.reconcilePendingReplication(25).catch(() => null);
     await articleRepository.recordAutomationRun('ai', { ...result, reconcile });
-    res.json({ ok: true, result, reconcile });
+    res.json({
+      ok: true,
+      activeNewsDatabase: newsDbCoordinator.getActiveNewsDb()?.role ?? 'none',
+      result,
+      reconcile,
+    });
   } catch (err) {
     next(err);
   }

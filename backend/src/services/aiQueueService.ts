@@ -1,9 +1,9 @@
 import { AiQueueJob, AiQueueStatus, Article, NewsSource } from '@techsphere/shared';
 import { env } from '../config/env';
-import { getDb } from '../config/firebase';
 import { logEvent } from '../utils/logger';
 import { articleRepository } from './articleRepository';
 import { geminiService } from './geminiService';
+import { isEligibleFailoverError, newsDbCoordinator } from './newsDbCoordinator';
 
 const AI_QUEUE_COL = 'ai_processing_queue';
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -37,19 +37,48 @@ class AiQueueService {
   } | null = null;
 
   private async saveJob(job: AiQueueJob): Promise<void> {
-    const db = getDb();
-    if (db) {
-      await db.collection(AI_QUEUE_COL).doc(job.id).set(job, { merge: true });
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      try {
+        await active.db.collection(AI_QUEUE_COL).doc(job.id).set(job, { merge: true });
+        newsDbCoordinator.recordSuccess(active.role);
+      } catch (err) {
+        if (isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const fallback = newsDbCoordinator.getActiveNewsDb();
+          if (fallback && fallback.role !== active.role) {
+            await fallback.db.collection(AI_QUEUE_COL).doc(job.id).set(job, { merge: true });
+            newsDbCoordinator.recordSuccess(fallback.role);
+          } else {
+            throw err;
+          }
+        } else {
+          throw err;
+        }
+      }
     }
     memoryQueue.set(job.id, job);
     this.statsCache = null;
   }
 
   private async getJob(id: string): Promise<AiQueueJob | null> {
-    const db = getDb();
-    if (db) {
-      const doc = await db.collection(AI_QUEUE_COL).doc(id).get();
-      return doc.exists ? (doc.data() as AiQueueJob) : null;
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (active) {
+      try {
+        const doc = await active.db.collection(AI_QUEUE_COL).doc(id).get();
+        newsDbCoordinator.recordSuccess(active.role);
+        return doc.exists ? (doc.data() as AiQueueJob) : null;
+      } catch (err) {
+        if (isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const fallback = newsDbCoordinator.getActiveNewsDb();
+          if (fallback && fallback.role !== active.role) {
+            const doc = await fallback.db.collection(AI_QUEUE_COL).doc(id).get();
+            return doc.exists ? (doc.data() as AiQueueJob) : null;
+          }
+        }
+        throw err;
+      }
     }
     return memoryQueue.get(id) ?? null;
   }
@@ -86,44 +115,58 @@ class AiQueueService {
     return true;
   }
 
-  async recoverStaleJobs(): Promise<number> {
-    const cutoffIso = new Date(Date.now() - STALE_LOCK_MS).toISOString();
-    const db = getDb();
-    let recovered = 0;
+  private async runWithFailover<T>(
+    op: (db: FirebaseFirestore.Firestore) => Promise<T>,
+    memoryFallback: () => T | Promise<T>
+  ): Promise<T> {
+    const active = newsDbCoordinator.getActiveNewsDb();
+    if (!active) return memoryFallback();
 
-    if (db) {
-      const snap = await db
-        .collection(AI_QUEUE_COL)
-        .where('status', '==', 'processing')
-        .limit(50)
-        .get();
-      for (const doc of snap.docs) {
-        const job = doc.data() as AiQueueJob;
-        if (!job.lockedAt || job.lockedAt < cutoffIso) {
-          await this.saveJob({
-            ...job,
-            status: 'retry_scheduled',
-            lockedAt: undefined,
-            nextRetryAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            lastError: 'Recovered stale processing lock',
-          });
-          recovered++;
+    try {
+      const res = await op(active.db);
+      newsDbCoordinator.recordSuccess(active.role);
+      return res;
+    } catch (err) {
+      if (isEligibleFailoverError(err)) {
+        newsDbCoordinator.tripCooldown(active.role, err);
+        const fallback = newsDbCoordinator.getActiveNewsDb();
+        if (fallback && fallback.role !== active.role) {
+          const res = await op(fallback.db);
+          newsDbCoordinator.recordSuccess(fallback.role);
+          return res;
         }
       }
-    } else {
-      for (const job of memoryQueue.values()) {
-        if (job.status === 'processing' && (!job.lockedAt || job.lockedAt < cutoffIso)) {
-          await this.saveJob({
-            ...job,
-            status: 'retry_scheduled',
-            lockedAt: undefined,
-            nextRetryAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            lastError: 'Recovered stale processing lock',
-          });
-          recovered++;
-        }
+      throw err;
+    }
+  }
+
+  async recoverStaleJobs(): Promise<number> {
+    const cutoffIso = new Date(Date.now() - STALE_LOCK_MS).toISOString();
+    let recovered = 0;
+
+    const staleJobs = await this.runWithFailover(
+      async (db) => {
+        const snap = await db
+          .collection(AI_QUEUE_COL)
+          .where('status', '==', 'processing')
+          .limit(50)
+          .get();
+        return snap.docs.map((d) => d.data() as AiQueueJob);
+      },
+      () => Array.from(memoryQueue.values()).filter((j) => j.status === 'processing')
+    );
+
+    for (const job of staleJobs) {
+      if (!job.lockedAt || job.lockedAt < cutoffIso) {
+        await this.saveJob({
+          ...job,
+          status: 'retry_scheduled',
+          lockedAt: undefined,
+          nextRetryAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          lastError: 'Recovered stale processing lock',
+        });
+        recovered++;
       }
     }
 
@@ -135,23 +178,22 @@ class AiQueueService {
 
   private async getDueJobs(limit: number): Promise<AiQueueJob[]> {
     const nowIso = new Date().toISOString();
-    const db = getDb();
-    let candidates: AiQueueJob[] = [];
-
-    if (db) {
-      const [pendingSnap, retrySnap] = await Promise.all([
-        db.collection(AI_QUEUE_COL).where('status', '==', 'pending').limit(limit).get(),
-        db.collection(AI_QUEUE_COL).where('status', '==', 'retry_scheduled').limit(limit).get(),
-      ]);
-      candidates = [
-        ...pendingSnap.docs.map((d) => d.data() as AiQueueJob),
-        ...retrySnap.docs.map((d) => d.data() as AiQueueJob),
-      ];
-    } else {
-      candidates = Array.from(memoryQueue.values()).filter(
-        (j) => j.status === 'pending' || j.status === 'retry_scheduled'
-      );
-    }
+    const candidates = await this.runWithFailover(
+      async (db) => {
+        const [pendingSnap, retrySnap] = await Promise.all([
+          db.collection(AI_QUEUE_COL).where('status', '==', 'pending').limit(limit).get(),
+          db.collection(AI_QUEUE_COL).where('status', '==', 'retry_scheduled').limit(limit).get(),
+        ]);
+        return [
+          ...pendingSnap.docs.map((d) => d.data() as AiQueueJob),
+          ...retrySnap.docs.map((d) => d.data() as AiQueueJob),
+        ];
+      },
+      () =>
+        Array.from(memoryQueue.values()).filter(
+          (j) => j.status === 'pending' || j.status === 'retry_scheduled'
+        )
+    );
 
     const due = candidates
       .filter((j) => j.status === 'pending' || !j.nextRetryAt || j.nextRetryAt <= nowIso)
@@ -395,35 +437,45 @@ class AiQueueService {
       return this.statsCache.value;
     }
 
-    const counts: Record<AiQueueStatus, number> = {
-      pending: 0,
-      processing: 0,
-      completed: 0,
-      failed: 0,
-      retry_scheduled: 0,
-    };
-
-    const db = getDb();
-    if (db) {
-      const col = db.collection(AI_QUEUE_COL);
-      const statuses: AiQueueStatus[] = [
-        'pending',
-        'processing',
-        'completed',
-        'failed',
-        'retry_scheduled',
-      ];
-      const aggs = await Promise.all(
-        statuses.map((st) => col.where('status', '==', st).count().get())
-      );
-      statuses.forEach((st, idx) => {
-        counts[st] = aggs[idx].data().count;
-      });
-    } else {
-      for (const job of memoryQueue.values()) {
-        counts[job.status]++;
+    const counts = await this.runWithFailover(
+      async (db) => {
+        const col = db.collection(AI_QUEUE_COL);
+        const statuses: AiQueueStatus[] = [
+          'pending',
+          'processing',
+          'completed',
+          'failed',
+          'retry_scheduled',
+        ];
+        const aggs = await Promise.all(
+          statuses.map((st) => col.where('status', '==', st).count().get())
+        );
+        const map: Record<AiQueueStatus, number> = {
+          pending: 0,
+          processing: 0,
+          completed: 0,
+          failed: 0,
+          retry_scheduled: 0,
+        };
+        statuses.forEach((st, idx) => {
+          map[st] = aggs[idx].data().count;
+        });
+        return map;
+      },
+      () => {
+        const map: Record<AiQueueStatus, number> = {
+          pending: 0,
+          processing: 0,
+          completed: 0,
+          failed: 0,
+          retry_scheduled: 0,
+        };
+        for (const job of memoryQueue.values()) {
+          map[job.status]++;
+        }
+        return map;
       }
-    }
+    );
 
     const value = {
       pending: counts.pending,
