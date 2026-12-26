@@ -167,4 +167,13 @@ export interface PaginatedResponse<T> {
   pageSize: number;
   hasMore: boolean;
   isStale?: boolean;
+  servingSource?: 'primary' | 'secondary' | 'cache';
+}
+
+export interface NewsSnapshot {
+  schemaVersion: 1;
+  generatedAt: string;
+  lastSuccessfulCollectionAt?: string;
+  totalArticles: number;
+  articles: Article[];
 }

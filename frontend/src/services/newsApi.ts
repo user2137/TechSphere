@@ -1,6 +1,7 @@
 import {
   Article,
   DashboardStats,
+  NewsSnapshot,
   NewsSource,
   PaginatedResponse,
   SystemLog,
@@ -9,6 +10,83 @@ import {
 
 const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api' : '/api');
 const SECONDARY_CACHE_PREFIX = 'techsphere_fallback_v1:';
+const SNAPSHOT_URL = '/news-snapshot.json';
+
+let inMemorySnapshot: { expiresAt: number; data: NewsSnapshot } | null = null;
+
+function isValidNewsSnapshot(raw: unknown): raw is NewsSnapshot {
+  if (!raw || typeof raw !== 'object') return false;
+  const s = raw as Partial<NewsSnapshot>;
+  if (s.schemaVersion !== 1 || !s.generatedAt || !Array.isArray(s.articles)) return false;
+  if (s.articles.length === 0) return false;
+  return s.articles.every(
+    (a) =>
+      Boolean(a && a.id && a.slug && a.originalTitle && a.originalUrl && a.status === 'published')
+  );
+}
+
+async function fetchGlobalSnapshot(): Promise<NewsSnapshot | null> {
+  const now = Date.now();
+  if (inMemorySnapshot && inMemorySnapshot.expiresAt > now) {
+    return inMemorySnapshot.data;
+  }
+
+  try {
+    const res = await fetch(SNAPSHOT_URL);
+    if (!res.ok) return null;
+    const json: unknown = await res.json();
+    if (!isValidNewsSnapshot(json)) return null;
+    inMemorySnapshot = { expiresAt: now + 60_000, data: json };
+    return json;
+  } catch {
+    return null;
+  }
+}
+
+function querySnapshotArticles(
+  snapshot: NewsSnapshot,
+  options: ArticleQueryOptions
+): PaginatedResponse<Article> {
+  const { categorySlug, search, sort = 'latest', page = 1, pageSize = 12 } = options;
+  let items = snapshot.articles.filter((a) => a.status === 'published');
+
+  if (categorySlug && categorySlug !== 'all') {
+    items = items.filter((a) => a.categorySlug === categorySlug);
+  }
+  if (search && search.trim()) {
+    const q = search.trim().toLowerCase();
+    items = items.filter(
+      (a) =>
+        a.originalTitle.toLowerCase().includes(q) ||
+        a.aiSummary.toLowerCase().includes(q) ||
+        a.sourceName.toLowerCase().includes(q) ||
+        a.categoryName.toLowerCase().includes(q) ||
+        a.keywords.some((k) => k.toLowerCase().includes(q)) ||
+        a.entities.companies.some((c) => c.toLowerCase().includes(q)) ||
+        a.entities.technologies.some((t) => t.toLowerCase().includes(q))
+    );
+  }
+
+  const sorted = [...items];
+  if (sort === 'trending') {
+    sorted.sort((a, b) => Number(b.isTrending) - Number(a.isTrending) || b.views - a.views);
+  } else if (sort === 'popular') {
+    sorted.sort((a, b) => b.views - a.views);
+  } else {
+    sorted.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
+  }
+
+  const total = sorted.length;
+  const start = (page - 1) * pageSize;
+  return {
+    items: sorted.slice(start, start + pageSize),
+    total,
+    page,
+    pageSize,
+    hasMore: start + pageSize < total,
+    isStale: true,
+  };
+}
 
 function saveSecondaryFallback<T>(key: string, data: T): void {
   try {
@@ -41,6 +119,21 @@ export interface ArticleQueryOptions {
   pageSize?: number;
 }
 
+async function resolveSnapshotOrLocalFallback(
+  options: ArticleQueryOptions,
+  queryString: string
+): Promise<PaginatedResponse<Article> | null> {
+  const snapshot = await fetchGlobalSnapshot();
+  if (snapshot) {
+    return querySnapshotArticles(snapshot, options);
+  }
+  const secondary = readSecondaryFallback<PaginatedResponse<Article>>(queryString);
+  if (secondary && secondary.items.length > 0) {
+    return { ...secondary, isStale: true };
+  }
+  return null;
+}
+
 export async function fetchArticles(
   options: ArticleQueryOptions = {}
 ): Promise<PaginatedResponse<Article>> {
@@ -57,10 +150,8 @@ export async function fetchArticles(
   try {
     const res = await fetch(`${API_BASE}/articles?${queryString}`);
     if (!res.ok) {
-      const fallback = readSecondaryFallback<PaginatedResponse<Article>>(queryString);
-      if (fallback && fallback.items.length > 0) {
-        return { ...fallback, isStale: true };
-      }
+      const fallback = await resolveSnapshotOrLocalFallback(options, queryString);
+      if (fallback) return fallback;
       throw new Error(`Failed to fetch articles (${res.status})`);
     }
     const payload = (await res.json()) as PaginatedResponse<Article>;
@@ -74,22 +165,30 @@ export async function fetchArticles(
     }
     return finalPayload;
   } catch (err) {
-    const fallback = readSecondaryFallback<PaginatedResponse<Article>>(queryString);
-    if (fallback && fallback.items.length > 0) {
-      return { ...fallback, isStale: true };
-    }
+    const fallback = await resolveSnapshotOrLocalFallback(options, queryString);
+    if (fallback) return fallback;
     throw err;
   }
 }
 
 export async function fetchArticleBySlug(slug: string): Promise<Article | null> {
-  const res = await fetch(`${API_BASE}/articles/${encodeURIComponent(slug)}`);
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    throw new Error(`Failed to fetch article (${res.status})`);
+  try {
+    const res = await fetch(`${API_BASE}/articles/${encodeURIComponent(slug)}`);
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const snapshot = await fetchGlobalSnapshot();
+      const match = snapshot?.articles.find((a) => a.slug === slug);
+      if (match) return match;
+      throw new Error(`Failed to fetch article (${res.status})`);
+    }
+    const data = (await res.json()) as { article: Article };
+    return data.article;
+  } catch (err) {
+    const snapshot = await fetchGlobalSnapshot();
+    const match = snapshot?.articles.find((a) => a.slug === slug);
+    if (match) return match;
+    throw err;
   }
-  const data = (await res.json()) as { article: Article };
-  return data.article;
 }
 
 export async function adminLoginRequest(

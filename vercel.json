@@ -2,6 +2,17 @@
   "buildCommand": "npm run build",
   "outputDirectory": "frontend/dist",
   "functions": { "api/index.js": { "maxDuration": 300 } },
+  "headers": [
+    {
+      "source": "/news-snapshot.json",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=300, stale-while-revalidate=3600"
+        }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/(sitemap.xml|robots.txt)", "destination": "/api/index" },

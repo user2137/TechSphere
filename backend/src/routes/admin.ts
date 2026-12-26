@@ -6,6 +6,7 @@ import { articleRepository } from '../services/articleRepository';
 import { aiQueueService } from '../services/aiQueueService';
 import { collectorService } from '../services/collectorService';
 import { geminiService } from '../services/geminiService';
+import { replicationService } from '../services/replicationService';
 import { getRecentLogs } from '../utils/logger';
 
 const router = Router();
@@ -44,17 +45,22 @@ router.get('/stats', async (_req, res, next) => {
 
 router.get('/health', async (_req, res, next) => {
   try {
-    const [baseStats, aiQueue, geminiConnectivity] = await Promise.all([
-      articleRepository.getDashboardStats(),
-      aiQueueService.getQueueStats(),
-      geminiService.checkConnectivity(false),
-    ]);
+    const [baseStats, aiQueue, geminiConnectivity, secondaryFirestore, replication] =
+      await Promise.all([
+        articleRepository.getDashboardStats(),
+        aiQueueService.getQueueStats(),
+        geminiService.checkConnectivity(false),
+        articleRepository.checkSecondaryFirestoreHealth(),
+        replicationService.getStatus(),
+      ]);
     res.json({
       apiHealth: 'ok',
       gemini: {
         ...geminiService.getHealthStatus(),
         connectivity: geminiConnectivity,
       },
+      secondaryFirestore,
+      replication,
       rssSources: {
         totalSources: baseStats.totalSources,
         activeSources: baseStats.activeSources,
@@ -183,6 +189,24 @@ router.post('/process-ai', async (_req, res, next) => {
   try {
     const result = await aiQueueService.processBatch();
     await articleRepository.recordAutomationRun('ai', { ...result });
+    res.json({ result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/replicate-backfill', async (_req, res, next) => {
+  try {
+    const result = await replicationService.runFullBackfill();
+    res.json({ result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/replicate-reconcile', async (_req, res, next) => {
+  try {
+    const result = await replicationService.reconcilePendingReplication(50);
     res.json({ result });
   } catch (err) {
     next(err);

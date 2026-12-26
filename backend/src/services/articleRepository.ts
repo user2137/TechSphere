@@ -9,9 +9,16 @@ import {
 } from '@techsphere/shared';
 import crypto from 'crypto';
 import { FieldValue, Query, QueryDocumentSnapshot } from 'firebase-admin/firestore';
-import { getDb, isFirebaseReady } from '../config/firebase';
+import { env } from '../config/env';
+import {
+  getDb,
+  getSecondaryDb,
+  isFirebaseReady,
+  isSecondaryFirebaseReady,
+} from '../config/firebase';
 import { DEFAULT_NEWS_SOURCES } from '../config/sources';
 import { getRecentLogs, logEvent } from '../utils/logger';
+import { replicationService } from './replicationService';
 
 const ARTICLES_COL = 'articles';
 const SOURCES_COL = 'sources';
@@ -21,6 +28,33 @@ const SYSTEM_STATE_COL = 'system_state';
 
 const CACHE_TTL_MS = 60_000;
 const STALE_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
+const PRIMARY_COOLDOWN_MS = 5 * 60 * 1000;
+
+export function isEligibleFailoverError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    const msg = String(err).toLowerCase();
+    return (
+      msg.includes('resource_exhausted') ||
+      msg.includes('quota') ||
+      msg.includes('unavailable') ||
+      msg.includes('deadline_exceeded')
+    );
+  }
+  const code = (err as { code?: unknown }).code;
+  // gRPC codes: 4=DEADLINE_EXCEEDED, 8=RESOURCE_EXHAUSTED, 13=INTERNAL, 14=UNAVAILABLE
+  if (code === 4 || code === 8 || code === 13 || code === 14) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('unavailable') ||
+    msg.includes('deadline_exceeded') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout')
+  );
+}
 
 export interface AutomationState {
   lastSuccessfulIngestion?: string;
@@ -85,6 +119,30 @@ class ArticleRepository {
   private cursorCache = new Map<string, { expiresAt: number; doc: QueryDocumentSnapshot }>();
   private sourcesCache: { expiresAt: number; value: NewsSource[] } | null = null;
   private dedupCache: { expiresAt: number; value: Article[] } | null = null;
+  private primaryCooldownUntil = 0;
+
+  isPrimaryInCooldown(): boolean {
+    if (this.primaryCooldownUntil === 0) return false;
+    if (Date.now() >= this.primaryCooldownUntil) {
+      this.primaryCooldownUntil = 0;
+      return false;
+    }
+    return true;
+  }
+
+  private tripPrimaryCooldown(err: unknown): void {
+    this.primaryCooldownUntil = Date.now() + PRIMARY_COOLDOWN_MS;
+    logEvent('warn', 'api', 'Primary Firestore circuit opened for 5m; failing over to Secondary if enabled.', {
+      error: sanitizeFirestoreError(err),
+    });
+  }
+
+  private resetPrimaryCooldown(): void {
+    if (this.primaryCooldownUntil !== 0) {
+      this.primaryCooldownUntil = 0;
+      logEvent('info', 'api', 'Primary Firestore recovered; failing back to Primary.');
+    }
+  }
 
   incrementAiCalls(count = 1): void {
     this.aiCallsToday += count;
@@ -169,6 +227,121 @@ class ArticleRepository {
     return sorted;
   }
 
+  private async executeListQuery(
+    db: FirebaseFirestore.Firestore,
+    params: {
+      status: ArticleStatus | 'all';
+      categorySlug?: string;
+      sort: 'latest' | 'trending' | 'popular';
+      normalizedSearch: string;
+      page: number;
+      pageSize: number;
+      now: number;
+      useCursorCache: boolean;
+    }
+  ): Promise<PaginatedResponse<Article>> {
+    const { status, categorySlug, sort, normalizedSearch, page, pageSize, now, useCursorCache } =
+      params;
+
+    if (normalizedSearch) {
+      let snap;
+      try {
+        const base = this.buildBaseQuery(db, status, categorySlug)
+          .orderBy('publishedAt', 'desc')
+          .limit(150);
+        snap = await base.get();
+      } catch (err) {
+        if (!isMissingIndexError(err)) throw err;
+        logEvent('warn', 'api', 'Missing Firestore index for search query; falling back to single-field query.');
+        snap = await db.collection(ARTICLES_COL).orderBy('publishedAt', 'desc').limit(150).get();
+      }
+
+      const filtered = this.filterAndSortInMemory(
+        snap.docs.map((d) => d.data() as Article),
+        { status, categorySlug, search: normalizedSearch, sort }
+      );
+      const total = filtered.length;
+      const start = (page - 1) * pageSize;
+      return {
+        items: filtered.slice(start, start + pageSize),
+        total,
+        page,
+        pageSize,
+        hasMore: start + pageSize < total,
+      };
+    }
+
+    try {
+      const base = this.buildBaseQuery(db, status, categorySlug);
+      const ordered = this.applySort(base, sort);
+      const filterKey = `${status}:${categorySlug || 'all'}:${sort}`;
+
+      const getDocsSnap = async () => {
+        if (page <= 1) {
+          return ordered.limit(pageSize).get();
+        }
+        const prevCursorKey = `${filterKey}:${page - 1}:${pageSize}`;
+        const cachedCursor = useCursorCache ? this.cursorCache.get(prevCursorKey) : undefined;
+        let startAfterDoc =
+          cachedCursor && cachedCursor.expiresAt > now ? cachedCursor.doc : undefined;
+
+        if (!startAfterDoc) {
+          const offsetCount = (page - 1) * pageSize;
+          const skipSnap = await ordered.select('publishedAt').limit(offsetCount).get();
+          startAfterDoc = skipSnap.docs[skipSnap.docs.length - 1];
+        }
+
+        if (startAfterDoc) {
+          return ordered.startAfter(startAfterDoc).limit(pageSize).get();
+        }
+        return ordered.limit(0).get();
+      };
+
+      const [countSnap, docsSnap] = await Promise.all([base.count().get(), getDocsSnap()]);
+      const total = countSnap.data().count;
+      const items = docsSnap.docs.map((doc) => doc.data() as Article);
+      if (useCursorCache && docsSnap.docs.length > 0) {
+        this.cursorCache.set(`${filterKey}:${page}:${pageSize}`, {
+          expiresAt: now + CACHE_TTL_MS,
+          doc: docsSnap.docs[docsSnap.docs.length - 1],
+        });
+      }
+
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        hasMore: (page - 1) * pageSize + items.length < total,
+      };
+    } catch (err) {
+      if (!isMissingIndexError(err)) throw err;
+      logEvent('warn', 'api', 'Missing Firestore composite index; using bounded fallback query.', {
+        status,
+        categorySlug: categorySlug || 'all',
+        sort,
+      });
+      const fallbackSnap = await db
+        .collection(ARTICLES_COL)
+        .orderBy('publishedAt', 'desc')
+        .limit(120)
+        .get();
+      const filtered = this.filterAndSortInMemory(
+        fallbackSnap.docs.map((d) => d.data() as Article),
+        { status, categorySlug, sort }
+      );
+      const total = filtered.length;
+      const start = (page - 1) * pageSize;
+      return {
+        items: filtered.slice(start, start + pageSize),
+        total,
+        page,
+        pageSize,
+        hasMore: start + pageSize < total,
+      };
+    }
+  }
+
   async listArticles(params: ArticleListParams = {}): Promise<PaginatedResponse<Article>> {
     const {
       categorySlug,
@@ -184,123 +357,83 @@ class ArticleRepository {
     const now = Date.now();
     const cached = this.listCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
-      return cached.value;
+      return { ...cached.value, servingSource: 'cache' };
     }
 
     const db = getDb();
+    const secondaryDb = getSecondaryDb();
+    const canFailoverToSecondary = Boolean(
+      env.ENABLE_SECONDARY_FAILOVER && secondaryDb && status === 'published'
+    );
     let result: PaginatedResponse<Article>;
 
     if (db) {
       try {
-        if (normalizedSearch) {
-          // Narrow by status/category in Firestore first, capped at 150 docs instead of 1200
-          let snap;
-          try {
-            const base = this.buildBaseQuery(db, status, categorySlug)
-              .orderBy('publishedAt', 'desc')
-              .limit(150);
-            snap = await base.get();
-          } catch (err) {
-            if (!isMissingIndexError(err)) throw err;
-            logEvent('warn', 'api', 'Missing Firestore index for search query; falling back to single-field query.');
-            snap = await db.collection(ARTICLES_COL).orderBy('publishedAt', 'desc').limit(150).get();
-          }
-
-          const filtered = this.filterAndSortInMemory(
-            snap.docs.map((d) => d.data() as Article),
-            { status, categorySlug, search: normalizedSearch, sort }
-          );
-          const total = filtered.length;
-          const start = (page - 1) * pageSize;
-          result = {
-            items: filtered.slice(start, start + pageSize),
-            total,
+        if (this.isPrimaryInCooldown() && canFailoverToSecondary && secondaryDb) {
+          result = await this.executeListQuery(secondaryDb, {
+            status: 'published',
+            categorySlug,
+            sort,
+            normalizedSearch,
             page,
             pageSize,
-            hasMore: start + pageSize < total,
-          };
-        } else {
-          try {
-            const base = this.buildBaseQuery(db, status, categorySlug);
-            const ordered = this.applySort(base, sort);
-            const countPromise = base.count().get();
-
-            const filterKey = `${status}:${categorySlug || 'all'}:${sort}`;
-            let docsSnap;
-
-            if (page <= 1) {
-              docsSnap = await ordered.limit(pageSize).get();
-            } else {
-              const prevCursorKey = `${filterKey}:${page - 1}:${pageSize}`;
-              const cachedCursor = this.cursorCache.get(prevCursorKey);
-              let startAfterDoc =
-                cachedCursor && cachedCursor.expiresAt > now ? cachedCursor.doc : undefined;
-
-              if (!startAfterDoc) {
-                const offsetCount = (page - 1) * pageSize;
-                const skipSnap = await ordered.select('publishedAt').limit(offsetCount).get();
-                startAfterDoc = skipSnap.docs[skipSnap.docs.length - 1];
-              }
-
-              if (startAfterDoc) {
-                docsSnap = await ordered.startAfter(startAfterDoc).limit(pageSize).get();
-              } else {
-                docsSnap = await ordered.limit(0).get();
-              }
-            }
-
-            const total = (await countPromise).data().count;
-            const items = docsSnap.docs.map((doc) => doc.data() as Article);
-            if (docsSnap.docs.length > 0) {
-              this.cursorCache.set(`${filterKey}:${page}:${pageSize}`, {
-                expiresAt: now + CACHE_TTL_MS,
-                doc: docsSnap.docs[docsSnap.docs.length - 1],
-              });
-            }
-
-            result = {
-              items,
-              total,
-              page,
-              pageSize,
-              hasMore: (page - 1) * pageSize + items.length < total,
-            };
-          } catch (err) {
-            if (!isMissingIndexError(err)) throw err;
-            logEvent('warn', 'api', 'Missing Firestore composite index; using bounded fallback query.', {
-              status,
-              categorySlug: categorySlug || 'all',
-              sort,
-            });
-            const fallbackSnap = await db
-              .collection(ARTICLES_COL)
-              .orderBy('publishedAt', 'desc')
-              .limit(120)
-              .get();
-            const filtered = this.filterAndSortInMemory(
-              fallbackSnap.docs.map((d) => d.data() as Article),
-              { status, categorySlug, sort }
-            );
-            const total = filtered.length;
-            const start = (page - 1) * pageSize;
-            result = {
-              items: filtered.slice(start, start + pageSize),
-              total,
-              page,
-              pageSize,
-              hasMore: start + pageSize < total,
-            };
-          }
-        }
-      } catch (err) {
-        const lastGood = this.lastGoodListCache.get(cacheKey);
-        if (lastGood && lastGood.expiresAt > now) {
-          logEvent('warn', 'api', 'Serving warm stale article list after Firestore read error', {
-            error: sanitizeFirestoreError(err),
+            now,
+            useCursorCache: false,
           });
-          return { ...lastGood.value, isStale: true };
+          result.servingSource = 'secondary';
+        } else {
+          result = await this.executeListQuery(db, {
+            status,
+            categorySlug,
+            sort,
+            normalizedSearch,
+            page,
+            pageSize,
+            now,
+            useCursorCache: true,
+          });
+          this.resetPrimaryCooldown();
+          result.servingSource = 'primary';
         }
-        throw err;
+      } catch (primaryErr) {
+        if (isEligibleFailoverError(primaryErr)) {
+          this.tripPrimaryCooldown(primaryErr);
+          if (canFailoverToSecondary && secondaryDb) {
+            try {
+              result = await this.executeListQuery(secondaryDb, {
+                status: 'published',
+                categorySlug,
+                sort,
+                normalizedSearch,
+                page,
+                pageSize,
+                now,
+                useCursorCache: false,
+              });
+              result.servingSource = 'secondary';
+            } catch (secondaryErr) {
+              const lastGood = this.lastGoodListCache.get(cacheKey);
+              if (lastGood && lastGood.expiresAt > now) {
+                logEvent('warn', 'api', 'Both Primary & Secondary failed; serving warm stale list.', {
+                  error: sanitizeFirestoreError(secondaryErr),
+                });
+                return { ...lastGood.value, isStale: true, servingSource: 'cache' };
+              }
+              throw secondaryErr;
+            }
+          } else {
+            const lastGood = this.lastGoodListCache.get(cacheKey);
+            if (lastGood && lastGood.expiresAt > now) {
+              logEvent('warn', 'api', 'Serving warm stale article list after Firestore read error', {
+                error: sanitizeFirestoreError(primaryErr),
+              });
+              return { ...lastGood.value, isStale: true, servingSource: 'cache' };
+            }
+            throw primaryErr;
+          }
+        } else {
+          throw primaryErr;
+        }
       }
     } else {
       const filtered = this.filterAndSortInMemory(Array.from(memoryArticles.values()), {
@@ -317,6 +450,7 @@ class ArticleRepository {
         page,
         pageSize,
         hasMore: start + pageSize < total,
+        servingSource: 'primary',
       };
     }
 
@@ -351,34 +485,73 @@ class ArticleRepository {
     return [...items];
   }
 
-  async getBySlug(slug: string): Promise<Article | null> {
+  async getBySlugWithSource(
+    slug: string
+  ): Promise<{ article: Article | null; servingSource: 'primary' | 'secondary' | 'cache' }> {
     const now = Date.now();
     const cached = this.slugCache.get(slug);
     if (cached && cached.expiresAt > now) {
-      return cached.value;
+      return { article: cached.value, servingSource: 'cache' };
     }
 
     const db = getDb();
+    const secondaryDb = getSecondaryDb();
+    const canFailover = Boolean(env.ENABLE_SECONDARY_FAILOVER && secondaryDb);
+
     if (db) {
       try {
+        if (this.isPrimaryInCooldown() && canFailover && secondaryDb) {
+          const secSnap = await secondaryDb
+            .collection(ARTICLES_COL)
+            .where('slug', '==', slug)
+            .where('status', '==', 'published')
+            .limit(1)
+            .get();
+          const secFound = secSnap.empty ? null : (secSnap.docs[0].data() as Article);
+          return { article: secFound, servingSource: 'secondary' };
+        }
+
         const snap = await db.collection(ARTICLES_COL).where('slug', '==', slug).limit(1).get();
-        if (snap.empty) return null;
+        this.resetPrimaryCooldown();
+        if (snap.empty) return { article: null, servingSource: 'primary' };
         const found = snap.docs[0].data() as Article;
         this.slugCache.set(slug, { expiresAt: now + CACHE_TTL_MS, value: found });
         this.lastGoodSlugCache.set(slug, { expiresAt: now + STALE_FALLBACK_TTL_MS, value: found });
-        return found;
+        return { article: found, servingSource: 'primary' };
       } catch (err) {
-        const lastGood = this.lastGoodSlugCache.get(slug);
-        if (lastGood && lastGood.expiresAt > now) {
-          return lastGood.value;
+        if (isEligibleFailoverError(err)) {
+          this.tripPrimaryCooldown(err);
+          if (canFailover && secondaryDb) {
+            try {
+              const secSnap = await secondaryDb
+                .collection(ARTICLES_COL)
+                .where('slug', '==', slug)
+                .where('status', '==', 'published')
+                .limit(1)
+                .get();
+              const secFound = secSnap.empty ? null : (secSnap.docs[0].data() as Article);
+              return { article: secFound, servingSource: 'secondary' };
+            } catch {
+              // Fall through to warm stale cache
+            }
+          }
+          const lastGood = this.lastGoodSlugCache.get(slug);
+          if (lastGood && lastGood.expiresAt > now) {
+            return { article: lastGood.value, servingSource: 'cache' };
+          }
         }
         throw err;
       }
     }
     for (const article of memoryArticles.values()) {
-      if (article.slug === slug) return article;
+      if (article.slug === slug) return { article, servingSource: 'primary' };
     }
-    return null;
+    return { article: null, servingSource: 'primary' };
+  }
+
+  async getBySlug(slug: string): Promise<Article | null> {
+    const { article } = await this.getBySlugWithSource(slug);
+    return article;
   }
 
   async getById(id: string): Promise<Article | null> {
@@ -435,7 +608,19 @@ class ArticleRepository {
     }
     memoryArticles.set(article.id, article);
     this.invalidateArticleCaches();
+    // Idempotent one-way replication to Secondary (published only; unpublished deleted from Secondary)
+    await replicationService.replicateArticleState(article);
     return article;
+  }
+
+  async deleteArticle(id: string): Promise<void> {
+    const db = getDb();
+    if (db) {
+      await db.collection(ARTICLES_COL).doc(id).delete();
+    }
+    memoryArticles.delete(id);
+    this.invalidateArticleCaches();
+    await replicationService.deleteFromSecondary(id);
   }
 
   async updateArticle(id: string, patch: Partial<Article>): Promise<Article | null> {
@@ -469,6 +654,8 @@ class ArticleRepository {
   }
 
   async incrementViews(id: string): Promise<void> {
+    // Never write view counts during Primary cooldown/failover or to Secondary
+    if (this.isPrimaryInCooldown()) return;
     const db = getDb();
     if (db) {
       await db.collection(ARTICLES_COL).doc(id).update({ views: FieldValue.increment(1) });
@@ -533,6 +720,7 @@ class ArticleRepository {
     const start = Date.now();
     try {
       await db.collection(SYSTEM_STATE_COL).doc('automation').get();
+      this.resetPrimaryCooldown();
       return {
         initialized: true,
         reachable: true,
@@ -542,6 +730,43 @@ class ArticleRepository {
       return {
         initialized: true,
         reachable: false,
+        latencyMs: Date.now() - start,
+        error: sanitizeFirestoreError(err),
+      };
+    }
+  }
+
+  async checkSecondaryFirestoreHealth(): Promise<
+    FirestoreHealthStatus & { replicationEnabled: boolean; failoverEnabled: boolean }
+  > {
+    const initialized = isSecondaryFirebaseReady();
+    const secondary = getSecondaryDb();
+    if (!initialized || !secondary) {
+      return {
+        initialized,
+        reachable: false,
+        replicationEnabled: env.ENABLE_SECONDARY_REPLICATION,
+        failoverEnabled: env.ENABLE_SECONDARY_FAILOVER,
+        error: initialized ? 'Secondary Firestore client unavailable' : 'Secondary Firebase not configured',
+      };
+    }
+
+    const start = Date.now();
+    try {
+      await secondary.collection(ARTICLES_COL).limit(1).get();
+      return {
+        initialized: true,
+        reachable: true,
+        replicationEnabled: env.ENABLE_SECONDARY_REPLICATION,
+        failoverEnabled: env.ENABLE_SECONDARY_FAILOVER,
+        latencyMs: Date.now() - start,
+      };
+    } catch (err) {
+      return {
+        initialized: true,
+        reachable: false,
+        replicationEnabled: env.ENABLE_SECONDARY_REPLICATION,
+        failoverEnabled: env.ENABLE_SECONDARY_FAILOVER,
         latencyMs: Date.now() - start,
         error: sanitizeFirestoreError(err),
       };

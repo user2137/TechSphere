@@ -35,6 +35,17 @@ const envSchema = z.object({
   FIREBASE_PROJECT_ID: z.string().optional(),
   FIREBASE_CLIENT_EMAIL: z.string().optional(),
   FIREBASE_PRIVATE_KEY: z.string().optional(),
+  SECONDARY_FIREBASE_PROJECT_ID: z.string().optional(),
+  SECONDARY_FIREBASE_CLIENT_EMAIL: z.string().optional(),
+  SECONDARY_FIREBASE_PRIVATE_KEY: z.string().optional(),
+  ENABLE_SECONDARY_REPLICATION: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
+  ENABLE_SECONDARY_FAILOVER: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
   NEWSAPI_KEY: z.string().optional(),
   GNEWS_API_KEY: z.string().optional(),
   CRON_SECRET: z.string().optional(),

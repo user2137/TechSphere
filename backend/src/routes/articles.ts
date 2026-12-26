@@ -52,6 +52,9 @@ router.get('/articles', async (req, res, next) => {
       pageSize: parsed.data.pageSize,
     });
 
+    if (result.servingSource) {
+      res.set('X-TechSphere-DB', result.servingSource);
+    }
     if (result.isStale) {
       res.set('X-TechSphere-Stale', '1');
       res.set(
@@ -77,15 +80,18 @@ router.get('/articles', async (req, res, next) => {
 
 router.get('/articles/:slug', async (req, res, next) => {
   try {
-    const article = await articleRepository.getBySlug(req.params.slug);
+    const { article, servingSource } = await articleRepository.getBySlugWithSource(req.params.slug);
     if (!article || article.status !== 'published') {
       res.set('Cache-Control', 'no-store');
       res.status(404).json({ error: 'Article not found' });
       return;
     }
 
-    // View increment failure must never block public article delivery
-    await articleRepository.incrementViews(article.id).catch(() => {});
+    // View increment failure must never block public article delivery; skipped on secondary failover
+    if (servingSource === 'primary') {
+      await articleRepository.incrementViews(article.id).catch(() => {});
+    }
+    res.set('X-TechSphere-DB', servingSource);
     res.set('Cache-Control', PUBLIC_ARTICLES_CDN_CACHE);
     res.json({ article });
   } catch (err) {

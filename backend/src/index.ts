@@ -15,6 +15,7 @@ import { articleRepository } from './services/articleRepository';
 import { collectorService } from './services/collectorService';
 import { aiQueueService } from './services/aiQueueService';
 import { geminiService } from './services/geminiService';
+import { replicationService } from './services/replicationService';
 
 initFirebase();
 
@@ -26,7 +27,7 @@ app.use(
   cors({
     origin: env.FRONTEND_URL.split(',').map((o) => o.trim().replace(/\/$/, '')),
     credentials: true,
-    exposedHeaders: ['X-TechSphere-Stale'],
+    exposedHeaders: ['X-TechSphere-Stale', 'X-TechSphere-DB'],
   })
 );
 app.use(express.json({ limit: '1mb' }));
@@ -50,21 +51,29 @@ function isCronAuthorized(req: express.Request): boolean {
 
 app.get('/api/health', async (req, res) => {
   const checkGemini = req.query.checkGemini === 'true';
-  const [geminiConnectivity, firestoreHealth, automation] = await Promise.all([
-    checkGemini ? geminiService.checkConnectivity(true) : Promise.resolve(undefined),
-    articleRepository.checkFirestoreHealth(),
-    articleRepository.getAutomationState().catch(() => undefined),
-  ]);
+  const [geminiConnectivity, firestoreHealth, secondaryFirestoreHealth, replication, automation] =
+    await Promise.all([
+      checkGemini ? geminiService.checkConnectivity(true) : Promise.resolve(undefined),
+      articleRepository.checkFirestoreHealth(),
+      articleRepository.checkSecondaryFirestoreHealth(),
+      replicationService.getStatus().catch(() => undefined),
+      articleRepository.getAutomationState().catch(() => undefined),
+    ]);
 
-  const isHealthy = !firestoreHealth.initialized || firestoreHealth.reachable;
+  const primaryHealthy = !firestoreHealth.initialized || firestoreHealth.reachable;
+  const secondaryFailoverHealthy =
+    secondaryFirestoreHealth.failoverEnabled && secondaryFirestoreHealth.reachable;
+  const isHealthy = primaryHealthy || secondaryFailoverHealthy;
 
   res.status(isHealthy ? 200 : 503).json({
-    status: isHealthy ? 'ok' : 'degraded',
+    status: primaryHealthy ? 'ok' : secondaryFailoverHealthy ? 'failover' : 'degraded',
     service: 'techsphere-backend',
     environment: process.env.VERCEL ? 'vercel-serverless' : env.NODE_ENV,
     firebaseInitialized: firestoreHealth.initialized,
     firebaseReady: firestoreHealth.reachable,
     firestore: firestoreHealth,
+    secondaryFirestore: secondaryFirestoreHealth,
+    replication,
     geminiConfigured: geminiService.getHealthStatus().configured,
     geminiHealth: geminiService.getHealthStatus(),
     geminiConnectivity,
@@ -97,8 +106,9 @@ app.get('/api/cron/process-ai', async (req, res, next) => {
   try {
     if (!isFirebaseReady()) throw new Error('Firebase is not configured');
     const result = await aiQueueService.processBatch(env.AI_QUEUE_BATCH_SIZE, 200_000);
-    await articleRepository.recordAutomationRun('ai', { ...result });
-    res.json({ ok: true, result });
+    const reconcile = await replicationService.reconcilePendingReplication(25).catch(() => null);
+    await articleRepository.recordAutomationRun('ai', { ...result, reconcile });
+    res.json({ ok: true, result, reconcile });
   } catch (err) {
     next(err);
   }

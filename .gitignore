@@ -16,6 +16,7 @@ build/
 serviceAccountKey.json
 firebase-service-account*.json
 *-firebase-adminsdk-*.json
+*firebase-adminsdk*.json
 
 # Logs
 logs/

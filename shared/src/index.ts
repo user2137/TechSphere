@@ -25,4 +25,5 @@ export type {
   SystemLog,
   DashboardStats,
   PaginatedResponse,
+  NewsSnapshot,
 } from './types';
