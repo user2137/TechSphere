@@ -85,10 +85,20 @@ export function Footer() {
                   AI &amp; Editorial Disclaimer
                 </Link>
               </li>
+              <li>
+                <Link to="/contact" className="hover:text-[var(--text-primary)]">
+                  Contact &amp; Takedowns
+                </Link>
+              </li>
             </ul>
             <p className="mt-3 text-[11px] leading-relaxed text-[var(--text-muted)]">
-              AI-generated reports are clearly labeled and always link back to the original
-              publisher&apos;s full reporting.
+              Copyright, attribution, or removal requests:{' '}
+              <a
+                href="mailto:ahireom30@gmail.com"
+                className="font-semibold text-sky-700 hover:underline dark:text-sky-400"
+              >
+                ahireom30@gmail.com
+              </a>
             </p>
           </div>
         </div>
@@ -105,6 +115,9 @@ export function Footer() {
             </Link>
             <Link to="/disclaimer" className="hover:text-[var(--text-primary)]">
               Disclaimer
+            </Link>
+            <Link to="/contact" className="hover:text-[var(--text-primary)]">
+              Contact
             </Link>
           </div>
         </div>

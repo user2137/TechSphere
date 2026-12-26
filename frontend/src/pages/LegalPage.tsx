@@ -1,8 +1,10 @@
 import { Link } from 'react-router-dom';
-import { ShieldCheck, FileText, Scale, ArrowLeft } from 'lucide-react';
+import { ShieldCheck, FileText, Scale, Mail, ArrowLeft } from 'lucide-react';
 import { SeoHead } from '../components/SeoHead';
 
-export type LegalDocType = 'terms' | 'privacy' | 'disclaimer';
+export type LegalDocType = 'terms' | 'privacy' | 'disclaimer' | 'contact';
+
+const CONTACT_EMAIL = 'ahireom30@gmail.com';
 
 interface LegalPageProps {
   type: LegalDocType;
@@ -30,11 +32,24 @@ const LEGAL_META: Record<
       'Important disclosures regarding automated RSS aggregation, AI summaries, and third-party reporting.',
     canonicalPath: '/disclaimer',
   },
+  contact: {
+    title: 'Contact & Takedown Requests',
+    subtitle:
+      'Reach TechSphere for copyright inquiries, attribution corrections, source removal, or general support.',
+    canonicalPath: '/contact',
+  },
 };
 
 export function LegalPage({ type }: LegalPageProps) {
   const meta = LEGAL_META[type];
-  const Icon = type === 'terms' ? Scale : type === 'privacy' ? ShieldCheck : FileText;
+  const Icon =
+    type === 'terms'
+      ? Scale
+      : type === 'privacy'
+        ? ShieldCheck
+        : type === 'contact'
+          ? Mail
+          : FileText;
 
   return (
     <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8 space-y-8">
@@ -71,6 +86,7 @@ export function LegalPage({ type }: LegalPageProps) {
             { id: 'terms', path: '/terms', label: 'Terms & Conditions' },
             { id: 'privacy', path: '/privacy', label: 'Privacy Policy' },
             { id: 'disclaimer', path: '/disclaimer', label: 'Editorial & AI Disclaimer' },
+            { id: 'contact', path: '/contact', label: 'Contact' },
           ] as const
         ).map((tab) => (
           <Link
@@ -120,8 +136,14 @@ export function LegalPage({ type }: LegalPageProps) {
             <p>
               We respect the intellectual property rights of all publishers and creators. If you are
               a copyright owner or authorized publisher representative and wish to have a feed,
-              excerpt, or image modified or removed from TechSphere, please contact the platform
-              administrator, and we will promptly review and remove or disable the source.
+              excerpt, attribution, or image modified or removed from TechSphere, please email{' '}
+              <a
+                href={`mailto:${CONTACT_EMAIL}`}
+                className="font-semibold text-sky-700 hover:underline dark:text-sky-400"
+              >
+                {CONTACT_EMAIL}
+              </a>
+              . We will promptly review and remove or disable the content or source.
             </p>
           </section>
 
@@ -186,6 +208,22 @@ export function LegalPage({ type }: LegalPageProps) {
               practices apply.
             </p>
           </section>
+
+          <section className="space-y-2">
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              4. Privacy &amp; Data Requests
+            </h2>
+            <p>
+              For account data, bookmark deletion, or privacy inquiries, please contact{' '}
+              <a
+                href={`mailto:${CONTACT_EMAIL}`}
+                className="font-semibold text-sky-700 hover:underline dark:text-sky-400"
+              >
+                {CONTACT_EMAIL}
+              </a>
+              .
+            </p>
+          </section>
         </article>
       )}
 
@@ -205,7 +243,19 @@ export function LegalPage({ type }: LegalPageProps) {
 
           <section className="space-y-2">
             <h2 className="text-base font-bold text-[var(--text-primary)]">
-              2. No Professional, Financial, or Legal Advice
+              2. Images &amp; Access Restrictions
+            </h2>
+            <p>
+              TechSphere does not rehost, modify, or redistribute copyrighted publisher images, and
+              never bypasses paywalls, bot protection, authentication, or HTTP access restrictions.
+              When no permitted image is available from a publisher&apos;s feed or public metadata,
+              a neutral category placeholder is displayed instead.
+            </p>
+          </section>
+
+          <section className="space-y-2">
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              3. No Professional, Financial, or Legal Advice
             </h2>
             <p>
               Content published on TechSphere (including cybersecurity advisories, startup funding,
@@ -216,11 +266,65 @@ export function LegalPage({ type }: LegalPageProps) {
 
           <section className="space-y-2">
             <h2 className="text-base font-bold text-[var(--text-primary)]">
-              3. No Endorsement
+              4. No Affiliation &amp; Contact for Corrections
             </h2>
             <p>
               Inclusion of any third-party publisher, RSS feed, product, or company does not imply
-              endorsement or affiliation by TechSphere or Om Ahire.
+              endorsement or official affiliation with TechSphere or Om Ahire. For corrections,
+              attribution updates, or removal requests, email{' '}
+              <a
+                href={`mailto:${CONTACT_EMAIL}`}
+                className="font-semibold text-sky-700 hover:underline dark:text-sky-400"
+              >
+                {CONTACT_EMAIL}
+              </a>
+              .
+            </p>
+          </section>
+        </article>
+      )}
+
+      {type === 'contact' && (
+        <article className="space-y-6 text-sm leading-relaxed text-[var(--text-secondary)]">
+          <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5 space-y-2">
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              Official Contact Email
+            </h2>
+            <p>
+              For all legal, copyright, attribution, correction, or support inquiries, please reach
+              us directly at:
+            </p>
+            <p className="pt-1">
+              <a
+                href={`mailto:${CONTACT_EMAIL}`}
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+              >
+                <Mail className="h-4 w-4" />
+                {CONTACT_EMAIL}
+              </a>
+            </p>
+          </section>
+
+          <section className="space-y-2">
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              Copyright, Attribution &amp; Content-Removal Requests
+            </h2>
+            <p>
+              If you are a publisher or copyright holder requesting removal, correction, or updated
+              attribution for an article, RSS feed, summary, or thumbnail image, please include the
+              relevant TechSphere URL and original publisher URL in your email. We review and act
+              on verified requests promptly.
+            </p>
+          </section>
+
+          <section className="space-y-2">
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              No Official Publisher Affiliation
+            </h2>
+            <p>
+              TechSphere is an independent technology news aggregator developed by Om Ahire. It is
+              not officially affiliated with, endorsed by, or sponsored by any third-party publisher
+              listed on the platform.
             </p>
           </section>
         </article>

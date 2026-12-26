@@ -59,6 +59,7 @@ export function App() {
                     <Route path="/terms" element={<LegalPage type="terms" />} />
                     <Route path="/privacy" element={<LegalPage type="privacy" />} />
                     <Route path="/disclaimer" element={<LegalPage type="disclaimer" />} />
+                    <Route path="/contact" element={<LegalPage type="contact" />} />
                   </Routes>
                   </Suspense>
                 </div>
