@@ -18,6 +18,7 @@ export function BookmarksPage() {
     getIdToken,
     logout,
     refreshProfile,
+    updateDisplayNameLocal,
   } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -27,10 +28,11 @@ export function BookmarksPage() {
   const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
-    if (profile?.displayName) {
-      setDisplayNameInput(profile.displayName);
+    const currentName = profile?.displayName || firebaseUser?.displayName || '';
+    if (currentName) {
+      setDisplayNameInput(currentName);
     }
-  }, [profile?.displayName]);
+  }, [profile?.displayName, firebaseUser?.displayName]);
 
   useEffect(() => {
     if (!firebaseUser) {
@@ -48,15 +50,17 @@ export function BookmarksPage() {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser || !displayNameInput.trim()) return;
+    const nextName = displayNameInput.trim();
+    if (!firebaseUser || !nextName) return;
     setSavingSettings(true);
     try {
+      await updateDisplayNameLocal(nextName);
       const token = await getIdToken();
       if (token) {
-        await updateUserPreferences(token, { displayName: displayNameInput.trim() });
-        await refreshProfile();
-        showToast('Account settings updated.', 'success');
+        await updateUserPreferences(token, { displayName: nextName }).catch(() => {});
+        await refreshProfile().catch(() => {});
       }
+      showToast('Account settings updated.', 'success');
     } catch {
       showToast('Failed to update account settings.', 'error');
     } finally {

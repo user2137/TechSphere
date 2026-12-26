@@ -33,6 +33,7 @@ interface AuthContextValue {
   sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  updateDisplayNameLocal: (displayName: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -227,6 +228,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await fetchBackendProfile(firebaseUser);
   };
 
+  const updateDisplayNameLocal = async (displayName: string) => {
+    if (firebaseUser) {
+      await updateProfile(firebaseUser, { displayName });
+    }
+    setProfile((prev) => (prev ? { ...prev, displayName } : prev));
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -243,6 +251,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         sendPasswordReset,
         logout,
         refreshProfile,
+        updateDisplayNameLocal,
       }}
     >
       {children}

@@ -64,8 +64,8 @@ export function LegalPage({ type }: LegalPageProps) {
         <span className="text-xs text-[var(--text-muted)]">Last updated: December 2026</span>
       </div>
 
-      {/* Navigation Pills between Legal Docs */}
-      <div className="flex flex-wrap gap-2">
+      {/* Navigation Pills between Legal Docs (Single horizontal row) */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar swipe-rail pb-1">
         {(
           [
             { id: 'terms', path: '/terms', label: 'Terms & Conditions' },
@@ -76,7 +76,7 @@ export function LegalPage({ type }: LegalPageProps) {
           <Link
             key={tab.id}
             to={tab.path}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`shrink-0 whitespace-nowrap snap-start rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
               type === tab.id
                 ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
                 : 'border border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
