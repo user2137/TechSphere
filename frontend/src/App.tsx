@@ -13,6 +13,7 @@ const SearchPage = lazy(() => import('./pages/SearchPage').then((m) => ({ defaul
 const BookmarksPage = lazy(() => import('./pages/BookmarksPage').then((m) => ({ default: m.BookmarksPage })));
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
 const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const LegalPage = lazy(() => import('./pages/LegalPage').then((m) => ({ default: m.LegalPage })));
 
 function CategoryRoute() {
   const { slug } = useParams();
@@ -55,6 +56,9 @@ export function App() {
                     <Route path="/bookmarks" element={<BookmarksPage />} />
                     <Route path="/account" element={<BookmarksPage />} />
                     <Route path="/admin" element={<AdminPage />} />
+                    <Route path="/terms" element={<LegalPage type="terms" />} />
+                    <Route path="/privacy" element={<LegalPage type="privacy" />} />
+                    <Route path="/disclaimer" element={<LegalPage type="disclaimer" />} />
                   </Routes>
                   </Suspense>
                 </div>

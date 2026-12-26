@@ -163,22 +163,51 @@ export function Navbar() {
             ))}
           </div>
 
-          <div className="mt-4 flex items-center gap-4 border-t border-[var(--border-subtle)] pt-3">
-            <Link
-              to="/bookmarks"
-              onClick={() => setMobileMenuOpen(false)}
-              className="text-xs font-medium text-[var(--text-primary)]"
-            >
-              Bookmarks
-            </Link>
-            <Link
-              to={isAuthenticated ? '/bookmarks' : '/login'}
-              onClick={() => setMobileMenuOpen(false)}
-              className="text-xs font-medium text-sky-700 dark:text-sky-400"
-            >
-              {isAuthenticated ? 'My Account' : 'Sign In'}
-            </Link>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex items-center gap-4">
+              <Link
+                to="/bookmarks"
+                onClick={() => setMobileMenuOpen(false)}
+                className="text-xs font-medium text-[var(--text-primary)]"
+              >
+                Bookmarks
+              </Link>
+              <Link
+                to={isAuthenticated ? '/bookmarks' : '/login'}
+                onClick={() => setMobileMenuOpen(false)}
+                className="text-xs font-medium text-sky-700 dark:text-sky-400"
+              >
+                {isAuthenticated ? 'My Account' : 'Sign In'}
+              </Link>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+              <Link
+                to="/terms"
+                onClick={() => setMobileMenuOpen(false)}
+                className="hover:text-[var(--text-primary)]"
+              >
+                Terms
+              </Link>
+              <Link
+                to="/privacy"
+                onClick={() => setMobileMenuOpen(false)}
+                className="hover:text-[var(--text-primary)]"
+              >
+                Privacy
+              </Link>
+              <Link
+                to="/disclaimer"
+                onClick={() => setMobileMenuOpen(false)}
+                className="hover:text-[var(--text-primary)]"
+              >
+                Disclaimer
+              </Link>
+            </div>
           </div>
+
+          <p className="mt-3 border-t border-[var(--border-subtle)] pt-2.5 text-center text-[11px] font-semibold text-[var(--text-secondary)]">
+            Developed by Om Ahire
+          </p>
         </div>
       )}
     </header>
