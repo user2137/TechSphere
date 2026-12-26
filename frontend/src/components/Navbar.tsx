@@ -50,10 +50,16 @@ export function Navbar() {
   };
 
   return (
-    <header
-      ref={headerRef}
-      className="sticky top-0 z-50 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]/95 pt-[env(safe-area-inset-top)] backdrop-blur-sm"
-    >
+    <>
+      {/* Opaque safe-area fill so iOS Safari cutout/status bar always matches active theme */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[env(safe-area-inset-top)] bg-[var(--bg-secondary)]"
+      />
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-50 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] pt-[env(safe-area-inset-top)]"
+      >
       {/* Top Utility & Brand Bar */}
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3 lg:px-8">
         {/* Brand */}
@@ -249,6 +255,7 @@ export function Navbar() {
           </p>
         </div>
       )}
-    </header>
+      </header>
+    </>
   );
 }
