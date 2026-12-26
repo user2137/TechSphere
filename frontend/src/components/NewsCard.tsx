@@ -79,6 +79,8 @@ export function NewsCard({ article, variant = 'standard' }: NewsCardProps) {
               src={article.imageUrl}
               alt={`${article.originalTitle} — ${article.sourceName}`}
               loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
               onError={() => setImgBroken(true)}
               className="h-16 w-20 object-cover transition-transform duration-300 group-hover:scale-105"
             />
@@ -110,6 +112,8 @@ export function NewsCard({ article, variant = 'standard' }: NewsCardProps) {
               src={article.imageUrl}
               alt={`${article.originalTitle} — ${article.sourceName}`}
               loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
               onError={() => setImgBroken(true)}
               className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
             />
@@ -208,6 +212,8 @@ export function NewsCard({ article, variant = 'standard' }: NewsCardProps) {
             src={article.imageUrl}
             alt={`${article.originalTitle} — ${article.sourceName}`}
             loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
             onError={() => setImgBroken(true)}
             className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
           />

@@ -12,7 +12,7 @@ import { evaluateTechRelevance } from './relevanceFilter';
 const rssParser = new Parser({
   timeout: 10000,
   customFields: {
-    item: ['media:content', 'media:thumbnail'],
+    item: ['media:content', 'media:thumbnail', 'media:group', 'itunes:image'],
   },
   headers: {
     'User-Agent': 'TechSphere-NewsAggregator/1.0 (+https://techsphere.news)',

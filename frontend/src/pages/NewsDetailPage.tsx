@@ -272,6 +272,8 @@ export function NewsDetailPage() {
               <img
                 src={article.imageUrl}
                 alt={`${article.originalTitle} — ${article.sourceName}`}
+                decoding="async"
+                referrerPolicy="no-referrer"
                 onError={() => setImgBroken(true)}
                 className="aspect-[16/9] w-full object-cover"
               />
