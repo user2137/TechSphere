@@ -131,38 +131,40 @@ export function Navbar() {
         </div>
       </div>
 
-      {/* Category Navigation Strip (Desktop & Mobile Finger Swipe) */}
+      {/* Category Navigation Strip (3-per-row swipeable on mobile with edge gap, single-line on desktop) */}
       <nav
         aria-label="Primary categories"
         className="border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]"
       >
-        <div className="mx-auto flex max-w-7xl items-center gap-1.5 overflow-x-auto no-scrollbar swipe-rail px-4 py-2 sm:px-6 lg:px-8">
-          <Link
-            to="/"
-            className={`shrink-0 snap-start rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-              location.pathname === '/'
-                ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
-                : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
-            }`}
-          >
-            Top Stories
-          </Link>
-          {CATEGORIES.map((cat) => {
-            const active = location.pathname === `/category/${cat.slug}`;
-            return (
-              <Link
-                key={cat.slug}
-                to={`/category/${cat.slug}`}
-                className={`shrink-0 snap-start rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-slate-900 text-white font-semibold dark:bg-sky-500 dark:text-slate-950'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {cat.name}
-              </Link>
-            );
-          })}
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div className="flex items-stretch gap-2 overflow-x-auto no-scrollbar swipe-rail py-2 sm:items-center sm:gap-1.5">
+            <Link
+              to="/"
+              className={`flex w-[calc((100%-1rem)/3)] shrink-0 snap-start items-center justify-center rounded-lg px-2 py-1.5 text-center text-[11px] font-semibold leading-tight transition-colors sm:w-auto sm:rounded-md sm:px-2.5 sm:py-1 sm:text-xs sm:whitespace-nowrap ${
+                location.pathname === '/'
+                  ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
+              }`}
+            >
+              Top Stories
+            </Link>
+            {CATEGORIES.map((cat) => {
+              const active = location.pathname === `/category/${cat.slug}`;
+              return (
+                <Link
+                  key={cat.slug}
+                  to={`/category/${cat.slug}`}
+                  className={`flex w-[calc((100%-1rem)/3)] shrink-0 snap-start items-center justify-center rounded-lg px-2 py-1.5 text-center text-[11px] font-medium leading-tight transition-colors sm:w-auto sm:rounded-md sm:px-2.5 sm:py-1 sm:text-xs sm:whitespace-nowrap ${
+                    active
+                      ? 'bg-slate-900 text-white font-semibold dark:bg-sky-500 dark:text-slate-950'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {cat.name}
+                </Link>
+              );
+            })}
+          </div>
         </div>
       </nav>
 
