@@ -1,11 +1,10 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, useLocation, useParams } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, useParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
 import { Navbar } from './components/Navbar';
-import { Footer } from './components/Footer';
 import { HomePage } from './pages/HomePage';
 import { CategoryPage } from './pages/CategoryPage';
 const NewsDetailPage = lazy(() => import('./pages/NewsDetailPage').then((m) => ({ default: m.NewsDetailPage })));
@@ -18,11 +17,6 @@ const LegalPage = lazy(() => import('./pages/LegalPage').then((m) => ({ default:
 function CategoryRoute() {
   const { slug } = useParams();
   return <CategoryPage key={slug} />; // reset page/filter per category
-}
-
-function HomeOnlyFooter() {
-  const { pathname } = useLocation();
-  return pathname === '/' ? <Footer /> : null;
 }
 
 const queryClient = new QueryClient({
@@ -63,7 +57,6 @@ export function App() {
                   </Routes>
                   </Suspense>
                 </div>
-                <HomeOnlyFooter />
               </div>
             </BrowserRouter>
           </AuthProvider>

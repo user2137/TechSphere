@@ -9,6 +9,7 @@ import { BreakingNewsBar } from '../components/BreakingNewsBar';
 import { NewsCard } from '../components/NewsCard';
 import { FeedSkeleton } from '../components/Skeletons';
 import { SeoHead } from '../components/SeoHead';
+import { Footer } from '../components/Footer';
 
 const HOME_PAGE_SIZE = 15;
 
@@ -329,6 +330,7 @@ export function HomePage() {
           </>
         )}
       </main>
+      {!isLoading && !hasNextPage && <Footer />}
     </div>
   );
 }

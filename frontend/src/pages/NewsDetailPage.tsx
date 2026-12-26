@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ExternalLink,
@@ -13,10 +13,11 @@ import {
   Shield,
   Building2,
   Cpu,
+  Loader2,
 } from 'lucide-react';
 import {
   fetchArticleBySlug,
-  fetchRelatedArticles,
+  fetchArticles,
   recordReadingHistory,
   toggleBookmark,
 } from '../services/newsApi';
@@ -44,11 +45,62 @@ export function NewsDetailPage() {
     queryFn: () => fetchArticleBySlug(slug),
   });
 
-  const { data: related = [] } = useQuery({
-    queryKey: ['article-related', article?.id],
-    queryFn: () => (article ? fetchRelatedArticles(article, 3) : Promise.resolve([])),
-    enabled: Boolean(article),
+  const relatedSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const {
+    data: relatedData,
+    fetchNextPage: fetchNextRelated,
+    hasNextPage: hasMoreRelated,
+    isFetchingNextPage: isFetchingMoreRelated,
+  } = useInfiniteQuery({
+    queryKey: ['article-related-infinite', article?.categorySlug, article?.id],
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
+      fetchArticles({
+        categorySlug: article!.categorySlug,
+        page: pageParam,
+        pageSize: 3,
+        sort: 'latest',
+      }),
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
+    enabled: Boolean(article?.categorySlug),
   });
+
+  const related = useMemo(() => {
+    const seen = new Set<string>();
+    const list = [];
+    for (const page of relatedData?.pages ?? []) {
+      for (const item of page.items) {
+        if (item.id !== article?.id && !seen.has(item.id)) {
+          seen.add(item.id);
+          list.push(item);
+        }
+      }
+    }
+    return list;
+  }, [relatedData?.pages, article?.id]);
+
+  const relatedTotal = Math.max(
+    related.length,
+    (relatedData?.pages[0]?.total ?? 0) > 0 ? (relatedData?.pages[0]?.total ?? 0) - 1 : 0
+  );
+
+  useEffect(() => {
+    const el = relatedSentinelRef.current;
+    if (!el || !hasMoreRelated || isFetchingMoreRelated) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          fetchNextRelated();
+        }
+      },
+      { rootMargin: '250px' }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMoreRelated, isFetchingMoreRelated, fetchNextRelated]);
 
   useEffect(() => {
     setImgBroken(false);
@@ -489,16 +541,42 @@ export function NewsDetailPage() {
         </section>
       </article>
 
-      {/* Related News */}
-      {related.length > 0 && (
+      {/* Related News (Infinite scroll in sets of 3 from the same category) */}
+      {(related.length > 0 || hasMoreRelated) && (
         <section className="mt-14 border-t border-[var(--border-subtle)] pt-8">
-          <h2 className="mb-5 text-lg font-extrabold tracking-tight text-[var(--text-primary)]">
-            Related Technology News
-          </h2>
-          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mb-5 flex items-center justify-between gap-2">
+            <h2 className="text-lg font-extrabold tracking-tight text-[var(--text-primary)]">
+              More in {article.categoryName}
+            </h2>
+            <span className="text-xs text-[var(--text-muted)]">
+              Showing {related.length} of {relatedTotal}
+            </span>
+          </div>
+          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 transition-all duration-300">
             {related.map((item) => (
               <NewsCard key={item.id} article={item} variant="standard" />
             ))}
+          </div>
+
+          <div
+            ref={relatedSentinelRef}
+            className="mt-8 flex flex-col items-center justify-center gap-3 pt-4 text-center"
+          >
+            {isFetchingMoreRelated && (
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading more {article.categoryName} stories...
+              </span>
+            )}
+            {hasMoreRelated && !isFetchingMoreRelated && (
+              <button
+                type="button"
+                onClick={() => fetchNextRelated()}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+              >
+                Load more stories
+              </button>
+            )}
           </div>
         </section>
       )}
