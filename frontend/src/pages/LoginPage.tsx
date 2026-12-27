@@ -86,9 +86,12 @@ export function LoginPage() {
   const handleGoogleSignIn = async () => {
     setError('');
     try {
-      await loginWithGoogle();
-      showToast('Signed in with Google.', 'success');
-      navigate('/');
+      const role = await loginWithGoogle();
+      showToast(
+        role === 'admin' ? 'Signed in as TechSphere Administrator.' : 'Signed in with Google.',
+        'success'
+      );
+      navigate(role === 'admin' ? '/admin' : '/');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       setError(msg);

@@ -44,6 +44,14 @@ router.post('/admin-login', loginLimiter, (req, res) => {
   });
 });
 
+router.get('/me', authenticateOptional, (req: AuthenticatedRequest, res) => {
+  if (!req.user) {
+    res.status(401).json({ authenticated: false });
+    return;
+  }
+  res.json({ authenticated: true, user: req.user });
+});
+
 router.get('/session', authenticateOptional, (req: AuthenticatedRequest, res) => {
   if (!req.user) {
     res.status(401).json({ authenticated: false });

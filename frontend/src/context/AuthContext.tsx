@@ -29,7 +29,7 @@ interface AuthContextValue {
   getIdToken: () => Promise<string | null>;
   loginUnified: (identifier: string, password: string, rememberMe: boolean) => Promise<'admin' | 'user'>;
   registerWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: () => Promise<'admin' | 'user'>;
   sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -203,10 +203,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await fetchBackendProfile(cred.user);
   };
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (): Promise<'admin' | 'user'> => {
     if (!auth) throw new Error('Firebase Auth is not configured.');
     const cred = await signInWithPopup(auth, googleProvider);
+    const token = await cred.user.getIdToken();
+    try {
+      const res = await fetch(`${API_BASE}/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          authenticated: boolean;
+          user?: { uid: string; email: string; role: 'admin' | 'user'; displayName?: string };
+        };
+        if (data.authenticated && data.user) {
+          const u = data.user;
+          const base: UserProfile =
+            profile ?? {
+              uid: u.uid,
+              email: u.email,
+              displayName: u.displayName ?? 'TechSphere User',
+              role: 'user',
+              preferredLanguage: 'en',
+              preferredCategories: [],
+              bookmarks: [],
+              readingHistory: [],
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+          setProfile({
+            ...base,
+            uid: u.uid,
+            email: u.email,
+            role: u.role,
+            displayName: u.displayName ?? base.displayName,
+          });
+          if (u.role === 'admin') return 'admin';
+        }
+      }
+    } catch {
+      // fall through to profile fetch
+    }
     await fetchBackendProfile(cred.user);
+    return 'user';
   };
 
   const sendPasswordReset = async (email: string) => {

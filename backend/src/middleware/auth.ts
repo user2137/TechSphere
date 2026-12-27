@@ -15,6 +15,21 @@ export interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
 }
 
+export interface AdminRoleInput {
+  email?: string;
+  emailVerified?: boolean;
+  customAdmin?: boolean;
+  firestoreRole?: string;
+}
+
+export function resolveAdminRole(input: AdminRoleInput): 'user' | 'admin' {
+  const email = (input.email ?? '').toLowerCase();
+  if (input.customAdmin === true) return 'admin';
+  if (input.firestoreRole === 'admin') return 'admin';
+  if (input.emailVerified === true && env.adminEmailsList.includes(email)) return 'admin';
+  return 'user';
+}
+
 export async function authenticateOptional(
   req: AuthenticatedRequest,
   _res: Response,
@@ -48,29 +63,27 @@ export async function authenticateOptional(
     return;
   }
 
-  try {
-    const decoded = await auth.verifyIdToken(token);
-    const email = (decoded.email ?? '').toLowerCase();
-    let role: 'user' | 'admin' = decoded.email_verified === true && env.adminEmailsList.includes(email) ? 'admin' : 'user';
-
-    if (decoded.admin === true) {
-      role = 'admin';
-    } else {
-      const db = getDb();
-      if (db) {
-        const userDoc = await db.collection('users').doc(decoded.uid).get();
-        if (userDoc.exists && userDoc.data()?.role === 'admin') {
-          role = 'admin';
+try {
+        const decoded = await auth.verifyIdToken(token);
+        const email = (decoded.email ?? '').toLowerCase();
+        let firestoreRole: string | undefined;
+        const db = getDb();
+        if (db) {
+          const userDoc = await db.collection('users').doc(decoded.uid).get();
+          if (userDoc.exists) firestoreRole = userDoc.data()?.role;
         }
-      }
-    }
-
-    req.user = {
-      uid: decoded.uid,
-      email,
-      role,
-      displayName: decoded.name,
-    };
+        const role = resolveAdminRole({
+          email,
+          emailVerified: decoded.email_verified === true,
+          customAdmin: decoded.admin === true,
+          firestoreRole,
+        });
+        req.user = {
+          uid: decoded.uid,
+          email,
+          role,
+          displayName: decoded.name,
+        };
   } catch (err) {
     logEvent('warn', 'auth', 'Invalid authentication token presented', {
       error: err instanceof Error ? err.message : String(err),
