@@ -51,6 +51,8 @@ router.get('/me', authenticateOptional, (req: AuthenticatedRequest, res) => {
     return;
   }
 
+  res.set('Cache-Control', 'no-store, private');
+
   // Safe diagnostics (never expose env values or tokens)
   const email = (req.user.email ?? '').toLowerCase();
   const allowlistConfigured = env.adminEmailsList.length > 0;

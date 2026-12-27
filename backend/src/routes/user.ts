@@ -23,7 +23,16 @@ router.get('/me', requireAuth, async (req: AuthenticatedRequest, res, next) => {
         createdAt: now,
         updatedAt: now,
       });
+    } else if (profile.role !== user.role) {
+      // Sync stale Firestore profile role with the trusted allowlist-resolved role.
+      // Never let a stale 'user' role override an allowlist-based admin role.
+      profile = await articleRepository.upsertUserProfile({
+        ...profile,
+        role: user.role,
+        updatedAt: new Date().toISOString(),
+      });
     }
+    res.set('Cache-Control', 'no-store, private');
     res.json({ profile });
   } catch (err) {
     next(err);
