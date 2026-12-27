@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-27T19:55:18.085Z",
-  "lastSuccessfulCollectionAt": "2026-12-27T18:01:13.156Z",
+  "generatedAt": "2026-12-27T23:33:01.511Z",
+  "lastSuccessfulCollectionAt": "2026-12-27T22:10:56.300Z",
   "totalArticles": 80,
   "articles": [
     {
@@ -95,7 +95,7 @@
       "isBreaking": false,
       "isFeatured": true,
       "isTrending": true,
-      "views": 6,
+      "views": 8,
       "crossSourceCount": 1,
       "relatedSources": [],
       "aiMetadata": {
@@ -2011,7 +2011,7 @@
       "isBreaking": false,
       "isFeatured": false,
       "isTrending": false,
-      "views": 1,
+      "views": 2,
       "crossSourceCount": 1,
       "relatedSources": [],
       "aiMetadata": {
