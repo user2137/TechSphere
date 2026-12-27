@@ -174,15 +174,22 @@ class ArticleRepository {
 
     if (params.status === 'published' && params.sort === 'trending') {
       items = items.filter((a) => a.isTrending || (a.crossSourceCount ?? 1) > 1);
-    } else if (params.status === 'published' && params.sort === 'popular') {
-      items = items.filter((a) => (a.views ?? 0) > 0);
     }
 
     const sorted = [...items];
     if (params.sort === 'trending') {
-      sorted.sort((a, b) => Number(b.isTrending) - Number(a.isTrending) || b.views - a.views);
+      sorted.sort(
+        (a, b) =>
+          Number(b.isTrending) - Number(a.isTrending) ||
+          (b.views ?? 0) - (a.views ?? 0) ||
+          new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+      );
     } else if (params.sort === 'popular') {
-      sorted.sort((a, b) => b.views - a.views);
+      sorted.sort(
+        (a, b) =>
+          (b.views ?? 0) - (a.views ?? 0) ||
+          new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+      );
     } else {
       sorted.sort(
         (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
@@ -236,15 +243,41 @@ class ArticleRepository {
     }
 
     try {
-      let base = this.buildBaseQuery(db, status, categorySlug);
-      if (status === 'published' && sort === 'trending') {
-        base = base.where('isTrending', '==', true);
-      } else if (status === 'published' && sort === 'popular') {
-        base = base.where('views', '>', 0);
-      }
-      const ordered = this.applySort(base, sort);
+      const base = this.buildBaseQuery(db, status, categorySlug);
       const filterKey = `${status}:${categorySlug || 'all'}:${sort}`;
+      const isPopularitySort = sort === 'popular' || sort === 'trending';
 
+      if (isPopularitySort) {
+        // Popularity metrics (views / isTrending) may be missing or zero. Firestore
+        // orderBy/where on those fields silently drops documents lacking the field,
+        // which emptied the Popular tab and broke tab-independent totals. Fetch a
+        // bounded window ordered by publishedAt, then re-sort and paginate in
+        // memory so zero-view/missing-metric articles stay eligible.
+        const bound = Math.max(500, page * pageSize);
+        const [countSnap, docsSnap] = await Promise.all([
+          base.count().get(),
+          base.orderBy('publishedAt', 'desc').limit(bound).get(),
+        ]);
+        const total = countSnap.data().count;
+        const allItems = docsSnap.docs.map((doc) => doc.data() as Article);
+        const filtered = this.filterAndSortInMemory(allItems, {
+          status,
+          categorySlug,
+          search: '',
+          sort,
+        });
+        const start = (page - 1) * pageSize;
+        const items = filtered.slice(start, start + pageSize);
+        return {
+          items,
+          total,
+          page,
+          pageSize,
+          hasMore: start + items.length < total,
+        };
+      }
+
+      const ordered = this.applySort(base, sort);
       const getDocsSnap = async () => {
         if (page <= 1) {
           return ordered.limit(pageSize).get();

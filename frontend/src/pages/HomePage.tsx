@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { TrendingUp, Sparkles, ArrowRight, AlertCircle, Loader2 } from 'lucide-react';
-import { CATEGORIES } from '@techsphere/shared';
+import { Article, CATEGORIES } from '@techsphere/shared';
 import { fetchArticles } from '../services/newsApi';
 import { useToast } from '../context/ToastContext';
 import { BreakingNewsBar } from '../components/BreakingNewsBar';
@@ -17,6 +17,8 @@ export function HomePage() {
   const { showToast } = useToast();
   const [sort, setSort] = useState<'latest' | 'trending' | 'popular'>('latest');
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const everHadDataRef = useRef(false);
+  const previousArticlesRef = useRef<Article[]>([]);
 
   const {
     data,
@@ -70,18 +72,32 @@ export function HomePage() {
     return merged;
   }, [data?.pages]);
 
-  const totalCount = data?.pages[0]?.total ?? articles.length;
+  useEffect(() => {
+    if (articles.length > 0) {
+      everHadDataRef.current = true;
+      previousArticlesRef.current = articles;
+    }
+  }, [articles]);
+
+  const isInitialLoading = isLoading && !everHadDataRef.current;
+  const isFilterLoading = isLoading && everHadDataRef.current;
+  const displayedArticles =
+    isFilterLoading && previousArticlesRef.current.length > 0
+      ? previousArticlesRef.current
+      : articles;
+
+  const totalCount = data?.pages[0]?.total ?? displayedArticles.length;
   const isShowingStale = Boolean(data?.pages.some((p) => p.isStale));
 
   const featured =
-    articles.filter((a) => a.isFeatured).length > 0
-      ? articles.filter((a) => a.isFeatured).slice(0, 3)
-      : articles.slice(0, 3);
-  const trending = [...articles]
+    displayedArticles.filter((a) => a.isFeatured).length > 0
+      ? displayedArticles.filter((a) => a.isFeatured).slice(0, 3)
+      : displayedArticles.slice(0, 3);
+  const trending = [...displayedArticles]
     .sort((a, b) => Number(b.isTrending) - Number(a.isTrending) || b.views - a.views)
     .slice(0, 5);
-  const latest = articles.filter((a) => !featured.some((f) => f.id === a.id));
-  const recommended = articles.slice(3, 6);
+  const latest = displayedArticles.filter((a) => !featured.some((f) => f.id === a.id));
+  const recommended = displayedArticles.slice(3, 6);
 
   return (
     <div>
@@ -90,7 +106,7 @@ export function HomePage() {
         description="Global AI-powered technology news aggregation from trusted publishers worldwide."
         canonicalPath="/"
       />
-      {!isLoading && !isError && <BreakingNewsBar articles={articles} />}
+      {!isLoading && !isError && <BreakingNewsBar articles={displayedArticles} />}
 
       <main className="mx-auto w-full max-w-7xl px-3 py-4 sm:px-6 sm:py-8 lg:px-8 space-y-8 sm:space-y-12">
         {/* Top Filter & Sort Bar */}
@@ -154,16 +170,21 @@ export function HomePage() {
         )}
 
         {/* Loading State */}
-        {isLoading && <FeedSkeleton count={6} />}
+        {isInitialLoading && <FeedSkeleton count={6} />}
+        {isFilterLoading && (
+          <div className="flex items-center gap-2 px-1 py-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            Loading {sort} feed...
+          </div>
+        )}
 
-        {!isLoading && !isError && articles.length === 0 && (
+        {!isLoading && !isError && displayedArticles.length === 0 && (
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-12 text-center">
             <h2 className="text-base font-semibold text-[var(--text-primary)]">
-              Collecting live technology news...
+              No articles found
             </h2>
             <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              The initial RSS &amp; AI ingestion cycle is populating Firestore. Refresh in a few
-              seconds.
+              No stories match the selected filter yet. Try another tab or refresh.
             </p>
             <button
               type="button"
@@ -175,7 +196,7 @@ export function HomePage() {
           </div>
         )}
 
-        {!isLoading && !isError && articles.length > 0 && (
+        {!isLoading && !isError && displayedArticles.length > 0 && (
           <>
             {/* Featured Stories + Trending Sidebar */}
             <section aria-labelledby="featured-heading" className="grid gap-8 lg:grid-cols-12">
@@ -307,7 +328,7 @@ export function HomePage() {
                   className="mt-8 flex flex-col items-center justify-center gap-3 border-t border-[var(--border-subtle)] pt-6 text-center"
                 >
                   <span className="text-xs font-medium text-[var(--text-muted)]">
-                    Showing {articles.length} of {totalCount} stories
+                    Showing {displayedArticles.length} of {totalCount} stories
                   </span>
                   {isFetchingNextPage && (
                     <span className="inline-flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
