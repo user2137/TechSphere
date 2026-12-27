@@ -35,16 +35,23 @@ export interface GeminiHealthInfo {
   configured: boolean;
   status: 'healthy' | 'degraded' | 'circuit_open' | 'unconfigured';
   model: string;
+  activeModel: string | undefined;
+  fallbackModels: string[];
+  unavailableModels: string[];
   circuitOpen: boolean;
   circuitOpenUntil?: string;
   consecutiveFailures: number;
   lastError?: string;
   lastSuccessAt?: string;
+  lastGenerationTestAt?: string;
+  lastGenerationOk: boolean;
+  lastModelError?: string;
 }
 
 const OFFICIAL_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com';
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
 const PERMANENT_AUTH_STATUS_CODES = new Set([401, 403]);
+const MODEL_REFRESH_TTL_MS = 5 * 60 * 1000;
 
 function extractHttpStatus(err: unknown): number | null {
   if (!err || typeof err !== 'object') return null;
@@ -105,10 +112,15 @@ export function classifyGeminiError(err: unknown): {
 class GeminiService {
   private client: GoogleGenAI | null = null;
   private unavailableModels = new Set<string>();
+  private lastModelRefresh = 0;
   private consecutiveFailures = 0;
   private circuitOpenUntil = 0;
   private lastError: string | undefined;
   private lastSuccessAt: string | undefined;
+  private lastGenerationTestAt = 0;
+  private lastGenerationOk = false;
+  private activeModel: string | undefined;
+  private lastModelError: string | undefined;
   private lastConnectivityCheck: { at: number; ok: boolean; error?: string } | null = null;
 
   private isConfigured(): boolean {
@@ -135,8 +147,20 @@ class GeminiService {
   }
 
   private getCandidateModels(): string[] {
+    this.refreshModelAvailability();
     const all = [env.GEMINI_MODEL, ...env.geminiFallbackModelsList];
     return Array.from(new Set(all)).filter((m) => !this.unavailableModels.has(m));
+  }
+
+  private refreshModelAvailability(): void {
+    const now = Date.now();
+    if (now - this.lastModelRefresh >= MODEL_REFRESH_TTL_MS) {
+      // Periodically clear the unavailable set so retired models can be retried
+      // after a platform-side restoration. A model marked unavailable is only
+      // skipped for the TTL window, not forever.
+      this.unavailableModels.clear();
+      this.lastModelRefresh = now;
+    }
   }
 
   isCircuitOpen(): boolean {
@@ -149,17 +173,28 @@ class GeminiService {
     return true;
   }
 
-  private recordSuccess(): void {
+  private recordSuccess(model?: string): void {
     this.consecutiveFailures = 0;
     this.circuitOpenUntil = 0;
     this.lastError = undefined;
     this.lastSuccessAt = new Date().toISOString();
+    this.lastGenerationTestAt = Date.now();
+    this.lastGenerationOk = true;
+    this.lastModelError = undefined;
+    if (model) this.activeModel = model;
   }
 
-  private recordFailure(err: unknown): void {
+  private recordFailure(err: unknown, model?: string): void {
     const classified = classifyGeminiError(err);
     this.lastError = classified.message;
+    this.lastModelError = classified.message;
+    this.lastGenerationOk = false;
     this.consecutiveFailures++;
+
+    if (model) {
+      // Track which model produced the failure for diagnostics.
+      this.lastModelError = `${model}: ${classified.message}`;
+    }
 
     if (classified.permanentAuth) {
       this.circuitOpenUntil = Date.now() + 10 * 60 * 1000;
@@ -192,11 +227,19 @@ class GeminiService {
       configured,
       status,
       model: env.GEMINI_MODEL,
+      activeModel: this.activeModel,
+      fallbackModels: env.geminiFallbackModelsList,
+      unavailableModels: Array.from(this.unavailableModels),
       circuitOpen,
       circuitOpenUntil: circuitOpen ? new Date(this.circuitOpenUntil).toISOString() : undefined,
       consecutiveFailures: this.consecutiveFailures,
       lastError: this.lastError,
       lastSuccessAt: this.lastSuccessAt,
+      lastGenerationTestAt: this.lastGenerationTestAt
+        ? new Date(this.lastGenerationTestAt).toISOString()
+        : undefined,
+      lastGenerationOk: this.lastGenerationOk,
+      lastModelError: this.lastModelError,
     };
   }
 
@@ -230,12 +273,10 @@ class GeminiService {
         client.models.get({ model: env.GEMINI_MODEL }),
         timeoutPromise,
       ]);
-      this.recordSuccess();
       this.lastConnectivityCheck = { at: Date.now(), ok: true };
       return { ok: true, configured: true, model: env.GEMINI_MODEL, latencyMs: Date.now() - start };
     } catch (err) {
       const classified = classifyGeminiError(err);
-      this.lastError = classified.message;
       this.lastConnectivityCheck = { at: Date.now(), ok: false, error: classified.message };
       return {
         ok: false,
@@ -262,8 +303,10 @@ class GeminiService {
     }
 
     let lastError: unknown;
+    let lastTriedModel: string | undefined;
 
     for (const model of models) {
+      lastTriedModel = model;
       for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
         try {
           articleRepository.incrementAiCalls(1);
@@ -276,7 +319,7 @@ class GeminiService {
             timeoutPromise,
           ]);
 
-          this.recordSuccess();
+          this.recordSuccess(model);
           return {
             text: (response.text ?? '').trim(),
             modelUsed: model,
@@ -286,7 +329,7 @@ class GeminiService {
           const classified = classifyGeminiError(err);
 
           if (classified.permanentAuth) {
-            this.recordFailure(err);
+            this.recordFailure(err, model);
             throw err;
           }
 
@@ -309,7 +352,7 @@ class GeminiService {
       }
     }
 
-    this.recordFailure(lastError);
+    this.recordFailure(lastError, lastTriedModel);
     throw lastError ?? new Error('Gemini generation failed.');
   }
 
