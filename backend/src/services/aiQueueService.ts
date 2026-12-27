@@ -345,9 +345,14 @@ class AiQueueService {
       defaultCategorySlug: article.categorySlug,
       sourceCredibilityScore: source?.credibilityScore ?? 0.85,
     });
-
     if (!ai.aiAvailable) {
-      const shouldDeadLetter = Boolean(ai.permanentError) || !ai.retryableError || attempts >= job.maxAttempts;
+      const transientLike = /quota|billing|rate limit|resource_exhausted|timeout|econn|502|503|504|500/i.test(
+        ai.errorMessage || ''
+      );
+      // Dead-letter only genuine permanent auth/permission errors. Transient-looking
+      // failures (quota, billing, rate limit, 5xx, timeouts) must be retried, not
+      // discarded, so an outage does not permanently lose queued articles.
+      const shouldDeadLetter = Boolean(ai.permanentError) && !transientLike;
       if (shouldDeadLetter) {
         await this.saveJob({
           ...job,

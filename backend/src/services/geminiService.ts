@@ -67,11 +67,15 @@ export function classifyGeminiError(err: unknown): {
   const lower = message.toLowerCase();
 
   const isInvalidKey =
-    lower.includes('api_key_invalid') ||
-    lower.includes('api key not valid') ||
-    lower.includes('permission_denied') ||
-    lower.includes('unauthorized') ||
-    (status !== null && PERMANENT_AUTH_STATUS_CODES.has(status));
+    !lower.includes('quota') &&
+    !lower.includes('billing') &&
+    !lower.includes('resource_exhausted') &&
+    !lower.includes('rate limit') &&
+    (lower.includes('api_key_invalid') ||
+      lower.includes('api key not valid') ||
+      lower.includes('permission_denied') ||
+      lower.includes('unauthorized') ||
+      (status !== null && PERMANENT_AUTH_STATUS_CODES.has(status)));
 
   if (isInvalidKey) {
     return { status, permanentAuth: true, retryable: false, message };
@@ -88,7 +92,12 @@ export function classifyGeminiError(err: unknown): {
     lower.includes('rate limit');
 
   const retryable =
-    isNetworkOrTimeout || (status !== null && RETRYABLE_STATUS_CODES.has(status));
+    isNetworkOrTimeout ||
+    status !== null && RETRYABLE_STATUS_CODES.has(status) ||
+    lower.includes('quota') ||
+    lower.includes('billing') ||
+    lower.includes('rate limit') ||
+    lower.includes('resource_exhausted');
 
   return { status, permanentAuth: false, retryable, message };
 }
