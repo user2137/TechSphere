@@ -23,6 +23,20 @@ export interface AiQueueBatchResult {
   skippedLockActive?: boolean;
 }
 
+export function sanitizeErrorMessage(
+  message: string | undefined,
+  maxLength = 300
+): string {
+  if (!message) return 'Unknown error';
+  const redacted = message
+    .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
+    .replace(/AIza[0-9A-Za-z_-]+/g, '[redacted]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  return redacted.length > maxLength
+    ? `${redacted.slice(0, maxLength)}…`
+    : redacted;
+}
+
 class AiQueueService {
   private lastRequestAt = 0;
   private statsCache: {
@@ -491,6 +505,55 @@ class AiQueueService {
     };
     this.statsCache = { expiresAt: now + 30_000, value };
     return value;
+  }
+
+  static sanitizeErrorMessage(message: string | undefined, maxLength = 300): string {
+    if (!message) return 'Unknown error';
+    // Redact long token-like strings (keys/tokens) and cap length.
+    const redacted = message
+      .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
+      .replace(/AIza[0-9A-Za-z_-]+/g, '[redacted]')
+      .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+    return redacted.length > maxLength
+      ? `${redacted.slice(0, maxLength)}…`
+      : redacted;
+  }
+
+  async getFailedJobs(
+    page = 1,
+    pageSize = 20
+  ): Promise<{ jobs: unknown[]; total: number; page: number; pageSize: number }> {
+    const safePage = Math.max(1, page);
+    const safeSize = Math.min(50, Math.max(1, pageSize));
+    return this.runWithFailover(
+      async (db) => {
+        const col = db.collection(AI_QUEUE_COL);
+        const totalSnap = await col.where('status', '==', 'failed').count().get();
+        const snap = await col
+          .where('status', '==', 'failed')
+          .orderBy('updatedAt', 'desc')
+          .limit(safeSize)
+          .offset((safePage - 1) * safeSize)
+          .get();
+        return {
+          jobs: snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              status: data.status,
+              attempts: data.attempts,
+              createdAt: data.createdAt,
+              updatedAt: data.updatedAt,
+              lastError: sanitizeErrorMessage(data.lastError as string | undefined),
+            };
+          }),
+          total: totalSnap.data().count,
+          page: safePage,
+          pageSize: safeSize,
+        };
+      },
+      () => ({ jobs: [], total: 0, page: safePage, pageSize: safeSize })
+    );
   }
 }
 

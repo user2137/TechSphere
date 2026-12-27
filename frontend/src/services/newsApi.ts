@@ -318,7 +318,27 @@ export async function fetchAdminStats(token: string): Promise<DashboardStats> {
   return data.stats;
 }
 
-export async function fetchAdminArticles(token: string, status = 'all'): Promise<Article[]> {
+export async function fetchAdminAutomation(
+  token: string,
+  page = 1,
+  pageSize = 20
+): Promise<{
+  aiQueue: Record<string, number>;
+  failedJobs: { jobs: Record<string, unknown>[]; total: number; page: number; pageSize: number };
+  gemini: Record<string, unknown>;
+  replication: Record<string, unknown>;
+}> {
+  const data = await adminFetch<{ automation: unknown }>(
+    `/automation?page=${page}&pageSize=${pageSize}`,
+    token
+  );
+  return data.automation as never;
+}
+
+export async function fetchAdminArticles(
+  token: string,
+  status = 'all'
+): Promise<Article[]> {
   const data = await adminFetch<PaginatedResponse<Article>>(
     `/articles?status=${encodeURIComponent(status)}`,
     token

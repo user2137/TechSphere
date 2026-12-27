@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ShieldCheck,
@@ -21,12 +21,24 @@ import {
   fetchAdminLogs,
   fetchAdminSources,
   fetchAdminStats,
+  fetchAdminAutomation,
   toggleAdminSource,
   triggerAdminCollection,
   updateAdminArticleStatus,
 } from '../services/newsApi';
 
-type Tab = 'overview' | 'articles' | 'sources' | 'logs';
+function Metric({ label, value, ok }: { label: string; value: ReactNode; ok?: boolean }) {
+  return (
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
+      <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">{label}</p>
+      <p className={`mt-1 text-lg font-bold ${ok === false ? 'text-red-500' : 'text-[var(--text-primary)]'}`}>
+        {value}
+      </p>
+    </div>
+  );
+}
+
+type Tab = 'overview' | 'articles' | 'sources' | 'logs' | 'automation';
 
 export function AdminPage() {
   const { isAuthenticated, isAdmin, profile, loading: authLoading, getIdToken, logout } = useAuth();
@@ -73,6 +85,31 @@ export function AdminPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, isAdmin]);
+
+  const [automation, setAutomation] = useState<Awaited<ReturnType<typeof fetchAdminAutomation>> | null>(null);
+  const [autoLoading, setAutoLoading] = useState(false);
+
+  useEffect(() => {
+    if (tab !== 'automation') return;
+    let cancelled = false;
+    const load = async () => {
+      const token = await getIdToken();
+      if (!token || cancelled) return;
+      setAutoLoading(true);
+      try {
+        setAutomation(await fetchAdminAutomation(token, 1, 20));
+      } catch {
+        setError('Failed to load automation monitor.');
+      } finally {
+        if (!cancelled) setAutoLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, isAuthenticated, isAdmin]);
 
   const handleTriggerCollection = async () => {
     const token = await getIdToken();
@@ -217,6 +254,7 @@ export function AdminPage() {
             { id: 'articles', label: `Articles & Queue (${articles.length})`, icon: Database },
             { id: 'sources', label: `Sources (${sources.length})`, icon: Globe },
             { id: 'logs', label: `System Logs (${logs.length})`, icon: ShieldCheck },
+            { id: 'automation', label: 'Automation Monitor', icon: Activity },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -447,6 +485,90 @@ export function AdminPage() {
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {!loading && tab === 'automation' && (
+        <div className="space-y-6">
+          {autoLoading && !automation && (
+            <div className="h-40 animate-pulse rounded-2xl bg-[var(--bg-muted)]" />
+          )}
+          {automation && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <Metric label="AI Pending" value={automation.aiQueue.pending ?? 0} />
+                <Metric label="AI Processing" value={automation.aiQueue.processing ?? 0} />
+                <Metric label="AI Completed" value={automation.aiQueue.completed ?? 0} />
+                <Metric label="AI Retry Scheduled" value={automation.aiQueue.retryScheduled ?? 0} />
+                <Metric label="AI Failed" value={automation.aiQueue.failed ?? 0} />
+                <Metric
+                  label="Replication Backlog"
+                  value={(automation.replication.backlog as number) ?? 0}
+                  ok={(automation.replication.backlog as number) === 0}
+                />
+                <Metric
+                  label="Gemini Status"
+                  value={String(automation.gemini.status)}
+                  ok={automation.gemini.circuitOpen === false}
+                />
+                <Metric
+                  label="Quota/Rate-limit Hint"
+                  value={automation.gemini.quotaOrRateLimitHint ? 'Yes' : 'No'}
+                />
+              </div>
+
+              <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5">
+                <h2 className="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                  Failed Jobs (sanitized, most recent first)
+                </h2>
+                {(automation.failedJobs.jobs ?? []).length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)]">No dead-letter failed jobs.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-left text-[var(--text-muted)]">
+                          <th className="py-1 pr-3">ID</th>
+                          <th className="py-1 pr-3">Attempts</th>
+                          <th className="py-1 pr-3">Updated</th>
+                          <th className="py-1">Last error</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
+                        {(automation.failedJobs.jobs ?? []).map((j) => (
+                          <tr key={String(j.id)}>
+                            <td className="py-1 pr-3 font-mono">{String(j.id).slice(0, 12)}…</td>
+                            <td className="py-1 pr-3">{String(j.attempts)}</td>
+                            <td className="py-1 pr-3">
+                              {j.updatedAt ? new Date(String(j.updatedAt)).toLocaleString() : '—'}
+                            </td>
+                            <td className="py-1 font-mono text-[var(--text-secondary)]">
+                              {String(j.lastError)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+                  Total failed: {automation.failedJobs.total ?? 0}
+                </p>
+              </section>
+
+              <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5">
+                <h2 className="mb-2 text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                  Gemini &amp; Replication
+                </h2>
+                <dl className="grid gap-1 text-xs text-[var(--text-secondary)] sm:grid-cols-2">
+                  <div className="flex justify-between gap-2"><dt>Model</dt><dd className="font-mono">{String(automation.gemini.model)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Circuit open</dt><dd className="font-mono">{String(automation.gemini.circuitOpen)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Last sync</dt><dd className="font-mono">{String(automation.replication.lastSyncedAt)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>In sync</dt><dd className="font-mono">{String(automation.replication.inSync)}</dd></div>
+                </dl>
+              </section>
+            </>
+          )}
         </div>
       )}
 

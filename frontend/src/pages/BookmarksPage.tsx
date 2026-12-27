@@ -6,7 +6,6 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { fetchBookmarkedArticles, updateUserPreferences } from '../services/newsApi';
 import { formatRelativeTime } from '../utils/articleHelpers';
-import { NewsCard } from '../components/NewsCard';
 import { SeoHead } from '../components/SeoHead';
 import { LoginPage } from './LoginPage';
 
@@ -28,6 +27,7 @@ export function BookmarksPage() {
   const [displayNameInput, setDisplayNameInput] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [showAllBookmarks, setShowAllBookmarks] = useState(false);
 
   useEffect(() => {
     const currentName = profile?.displayName || firebaseUser?.displayName || '';
@@ -125,11 +125,49 @@ export function BookmarksPage() {
             No saved articles yet. Click Save on any story to bookmark it.
           </div>
         ) : (
-          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {bookmarkedArticles.map((article) => (
-              <NewsCard key={article.id} article={article} variant="standard" />
-            ))}
-          </div>
+          <>
+            <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
+              {(showAllBookmarks
+                ? bookmarkedArticles
+                : bookmarkedArticles.slice(0, 6)
+              ).map((article, idx) => (
+                <li key={article.id}>
+                  <Link
+                    to={`/news/${article.slug}`}
+                    className="group flex items-start justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-[var(--bg-muted)]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--bg-muted)] text-[10px] font-bold text-[var(--text-muted)] group-hover:bg-sky-100 group-hover:text-sky-700 dark:group-hover:bg-sky-950 dark:group-hover:text-sky-300">
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold leading-snug text-[var(--text-primary)] line-clamp-2 group-hover:text-sky-700 dark:group-hover:text-sky-400">
+                          {article.originalTitle}
+                        </p>
+                        {article.publishedAt && (
+                          <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            Saved &middot; {formatRelativeTime(article.publishedAt)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <ChevronRight className="mt-1 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-sky-600 dark:group-hover:text-sky-400" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+            {bookmarkedArticles.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setShowAllBookmarks((prev) => !prev)}
+                className="mt-3 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 py-2 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+              >
+                {showAllBookmarks
+                  ? 'Show less'
+                  : `Show all ${bookmarkedArticles.length} bookmarks`}
+              </button>
+            )}
+          </>
         )}
       </section>
 

@@ -43,6 +43,52 @@ router.get('/stats', async (_req, res, next) => {
   }
 });
 
+const sanitizeError = (message?: string, maxLength = 300): string => {
+  if (!message) return 'Unknown error';
+  const redacted = message
+    .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
+    .replace(/AIza[0-9A-Za-z_-]+/g, '[redacted]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  return redacted.length > maxLength ? `${redacted.slice(0, maxLength)}…` : redacted;
+};
+
+router.get('/automation', async (req, res, next) => {
+  try {
+    const page = Number(req.query.page || 1);
+    const pageSize = Number(req.query.pageSize || 20);
+    const [aiQueue, failedJobs, gemini, replication] = await Promise.all([
+      aiQueueService.getQueueStats(),
+      aiQueueService.getFailedJobs(page, pageSize),
+      geminiService.getHealthStatus(),
+      replicationService.getStatus(),
+    ]);
+    res.json({
+      automation: {
+        aiQueue,
+        failedJobs,
+        gemini: {
+          configured: gemini.configured,
+          status: gemini.status,
+          model: gemini.model,
+          circuitOpen: gemini.circuitOpen,
+          lastError: sanitizeError(gemini.lastError),
+          quotaOrRateLimitHint: /quota|billing|rate limit|resource_exhausted/i.test(
+            sanitizeError(gemini.lastError)
+          ),
+        },
+        replication: {
+          backlog: replication.backlog ?? 0,
+          lastSyncedAt: replication.lastSyncedAt,
+          inSync: replication.inSync ?? null,
+          countDiff: replication.countDiff ?? null,
+        },
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/health', async (_req, res, next) => {
   try {
     const [baseStats, aiQueue, geminiConnectivity, secondaryFirestore, replication] =
