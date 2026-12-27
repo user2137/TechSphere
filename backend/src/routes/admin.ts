@@ -8,6 +8,7 @@ import { collectorService } from '../services/collectorService';
 import { geminiService } from '../services/geminiService';
 import { replicationService } from '../services/replicationService';
 import { retentionService } from '../services/retentionService';
+import { dailyPublishCap } from '../services/dailyPublishCapService';
 import { getRecentLogs } from '../utils/logger';
 import { env } from '../config/env';
 
@@ -17,15 +18,17 @@ router.use(requireAdmin);
 
 router.get('/stats', async (_req, res, next) => {
   try {
-    const [baseStats, aiQueue, retention, gemini] = await Promise.all([
+    const [baseStats, aiQueue, retention, gemini, dailyCap] = await Promise.all([
       articleRepository.getDashboardStats(),
       aiQueueService.getQueueStats(),
       retentionService.getRetentionState(),
       geminiService.getHealthStatus(),
+      dailyPublishCap.getMetricsSafe(),
     ]);
     const stats = {
       ...baseStats,
       retention,
+      dailyCap: dailyCap ?? undefined,
       aiQueue,
       geminiHealth: {
         configured: gemini.configured,

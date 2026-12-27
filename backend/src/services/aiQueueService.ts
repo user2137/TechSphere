@@ -4,6 +4,7 @@ import { logEvent } from '../utils/logger';
 import { articleRepository } from './articleRepository';
 import { geminiService } from './geminiService';
 import { isEligibleFailoverError, newsDbCoordinator } from './newsDbCoordinator';
+import { dailyPublishCap } from './dailyPublishCapService';
 
 const AI_QUEUE_COL = 'ai_processing_queue';
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -17,6 +18,7 @@ export interface AiQueueBatchResult {
   completed: number;
   published: number;
   queuedForReview: number;
+  deferred: number;
   retryScheduled: number;
   failed: number;
   skippedCircuitOpen: boolean;
@@ -257,6 +259,7 @@ class AiQueueService {
       completed: 0,
       published: 0,
       queuedForReview: 0,
+      deferred: 0,
       retryScheduled: 0,
       failed: 0,
       skippedCircuitOpen: false,
@@ -402,14 +405,16 @@ class AiQueueService {
       !ai.requiresHumanReview &&
       ai.confidenceScore >= env.AUTO_PUBLISH_MIN_CONFIDENCE;
 
-    const nextStatus =
-      article.status === 'published'
-        ? 'published'
-        : eligibleForAutoPublish
-          ? 'published'
-          : 'pending_review';
+    const aiMetadata: Partial<Article>['aiMetadata'] = {
+      confidenceScore: ai.confidenceScore,
+      credibilityTier: ai.credibilityTier,
+      requiresHumanReview: ai.requiresHumanReview || !validSummary,
+      reviewReason: !validSummary ? 'AI summary too short for auto-publish' : ai.reviewReason,
+      processedAt: new Date().toISOString(),
+      modelUsed: ai.modelUsed,
+    };
 
-    await articleRepository.updateArticle(article.id, {
+    const contentPatch: Partial<Article> = {
       originalLanguage: ai.originalLanguage,
       aiSummary: ai.aiSummary,
       highlights: ai.highlights,
@@ -418,30 +423,86 @@ class AiQueueService {
       entities: ai.entities,
       categorySlug: ai.categorySlug,
       categoryName: ai.categoryName,
-      status: nextStatus,
-      aiMetadata: {
-        confidenceScore: ai.confidenceScore,
-        credibilityTier: ai.credibilityTier,
-        requiresHumanReview: ai.requiresHumanReview || !validSummary,
-        reviewReason: !validSummary ? 'AI summary too short for auto-publish' : ai.reviewReason,
-        processedAt: new Date().toISOString(),
-        modelUsed: ai.modelUsed,
-      },
+      aiMetadata,
+    };
+
+    // Already published by a previous attempt: do not consume a new slot.
+    if (article.status === 'published') {
+      await articleRepository.updateArticle(article.id, contentPatch);
+      await this.saveJob({
+        ...job,
+        status: 'completed',
+        attempts,
+        lockedAt: undefined,
+        lastError: undefined,
+        completedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      result.completed++;
+      return;
+    }
+
+    // Not eligible for auto-publish: no slot consumed; route to review.
+    if (!eligibleForAutoPublish) {
+      await articleRepository.updateArticle(article.id, { ...contentPatch, status: 'pending_review' });
+      await this.saveJob({
+        ...job,
+        status: 'completed',
+        attempts,
+        lockedAt: undefined,
+        lastError: undefined,
+        completedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      result.completed++;
+      result.queuedForReview++;
+      return;
+    }
+
+    // Eligible: atomically reserve a daily publishing slot and publish.
+    const capResult = await dailyPublishCap.tryReserveAndPublish(article.id, contentPatch);
+
+    if (capResult.outcome === 'granted') {
+      await this.saveJob({
+        ...job,
+        status: 'completed',
+        attempts,
+        lockedAt: undefined,
+        lastError: undefined,
+        completedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      result.completed++;
+      result.published++;
+      return;
+    }
+
+    // Fail closed or cap reached: do NOT publish, keep article for review/next day.
+    const deferToNextUtcDay =
+      new Date(new Date().toISOString().slice(0, 10) + 'T23:59:59.999Z').getTime() + 60_000;
+    const nextRetryAt =
+      capResult.reason === 'cap_reached'
+        ? new Date(deferToNextUtcDay).toISOString()
+        : new Date(Date.now() + 2 * 60_000).toISOString();
+
+    await articleRepository.updateArticle(article.id, {
+      ...contentPatch,
+      status: 'pending_review',
     });
 
     await this.saveJob({
       ...job,
-      status: 'completed',
+      status: 'retry_scheduled',
       attempts,
       lockedAt: undefined,
-      lastError: undefined,
-      completedAt: new Date().toISOString(),
+      lastError:
+        capResult.reason === 'cap_reached'
+          ? `Daily publish cap reached (${capResult.count}/${capResult.cap}); deferred to next UTC day.`
+          : 'Daily publish counter unavailable; deferring for recovery.',
+      nextRetryAt,
       updatedAt: new Date().toISOString(),
     });
-
-    result.completed++;
-    if (nextStatus === 'published') result.published++;
-    else result.queuedForReview++;
+    result.deferred++;
   }
 
   async getQueueStats(): Promise<{

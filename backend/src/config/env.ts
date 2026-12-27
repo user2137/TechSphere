@@ -57,6 +57,7 @@ const envSchema = z.object({
   AUTO_PUBLISH_MIN_CONFIDENCE: z.coerce.number().min(0).max(1).default(0.75),
   RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(7),
   RETENTION_CLEANUP_CRON: z.string().default('0 * * * *'),
+  DAILY_PUBLISH_CAP: z.coerce.number().int().min(1).max(1000).default(125),
 });
 
 const parsed = envSchema.safeParse(process.env);

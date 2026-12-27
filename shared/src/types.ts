@@ -169,6 +169,14 @@ export interface DashboardStats {
     lastError?: string;
     dryRun: boolean;
   };
+  dailyCap?: {
+    date: string;
+    count: number;
+    cap: number;
+    remaining: number;
+    counterAvailable: boolean;
+    publishingActiveRole: 'primary' | 'secondary';
+  };
 }
 
 export interface RetentionStats {

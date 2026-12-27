@@ -363,6 +363,49 @@ export function AdminPage() {
           </div>
 
           <div className="grid gap-4 md:grid-cols-3">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5 space-y-2 md:col-span-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Daily Trusted Publishing Cap
+              </p>
+              {stats.dailyCap ? (
+                <>
+                  <div className="grid grid-cols-2 gap-1 text-xs text-[var(--text-secondary)] sm:grid-cols-4">
+                    <span>Today (UTC): {stats.dailyCap.date}</span>
+                    <span>Published: {stats.dailyCap.count}</span>
+                    <span>Max: {stats.dailyCap.cap}</span>
+                    <span>Remaining: {Math.max(0, stats.dailyCap.remaining)}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-4 text-xs text-[var(--text-secondary)]">
+                    <span>Counter: {stats.dailyCap.counterAvailable ? 'available' : 'unavailable (fail-closed)'}</span>
+                    <span>Active DB: {stats.dailyCap.publishingActiveRole}</span>
+                    {stats.dailyCap.count >= stats.dailyCap.cap && (
+                      <span className="font-semibold text-amber-600 dark:text-amber-400">Daily limit reached — deferring eligible articles to the next UTC day.</span>
+                    )}
+                    {!stats.dailyCap.counterAvailable && (
+                      <span className="font-semibold text-red-600 dark:text-red-400">Counter unavailable — auto-publication is failing closed (articles held for review).</span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-[var(--text-secondary)]">Daily cap metrics unavailable.</p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5 space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Trust & Queue Snapshot
+              </p>
+              <div className="grid grid-cols-2 gap-1 text-xs text-[var(--text-secondary)]">
+                <span>Pending: {stats.aiQueue?.pending ?? 0}</span>
+                <span>Processing: {stats.aiQueue?.processing ?? 0}</span>
+                <span>Completed: {stats.aiQueue?.completed ?? 0}</span>
+                <span>Retry Scheduled: {stats.aiQueue?.retryScheduled ?? 0}</span>
+                <span className="text-red-600 dark:text-red-400">Failed: {stats.aiQueue?.failed ?? 0}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-3">
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5 space-y-2">
               <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
                 Gemini AI Health
