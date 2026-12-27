@@ -68,6 +68,7 @@ export interface ArticleListParams {
   status?: ArticleStatus | 'all';
   page?: number;
   pageSize?: number;
+  recentDays?: number;
 }
 
 function isMissingIndexError(err: unknown): boolean {
@@ -149,6 +150,7 @@ class ArticleRepository {
       categorySlug?: string;
       search?: string;
       sort: 'latest' | 'trending' | 'popular';
+      recentDays?: number;
     }
   ): Article[] {
     let items = sourceItems;
@@ -172,9 +174,13 @@ class ArticleRepository {
       );
     }
 
-    if (params.status === 'published' && params.sort === 'trending') {
-      // No eligibility filter: all published articles are eligible for Trending,
-      // ranked by a transparent recency-weighted score (see sort below).
+    if (params.status === 'published' && params.sort === 'popular') {
+      items = items.filter((a) => (a.views ?? 0) > 0);
+    }
+
+    if (params.status === 'published' && params.sort === 'latest' && params.recentDays) {
+      const cutoff = Date.now() - params.recentDays * 24 * 60 * 60 * 1000;
+      items = items.filter((a) => new Date(a.publishedAt).getTime() >= cutoff);
     }
 
     const sorted = [...items];
@@ -219,9 +225,10 @@ class ArticleRepository {
       pageSize: number;
       now: number;
       useCursorCache: boolean;
+      recentDays?: number;
     }
   ): Promise<PaginatedResponse<Article>> {
-    const { status, categorySlug, sort, normalizedSearch, page, pageSize, now, useCursorCache } =
+    const { status, categorySlug, sort, normalizedSearch, page, pageSize, now: _now, useCursorCache: _useCursorCache, recentDays } =
       params;
 
     if (normalizedSearch) {
@@ -254,77 +261,25 @@ class ArticleRepository {
 
     try {
       const base = this.buildBaseQuery(db, status, categorySlug);
-      const filterKey = `${status}:${categorySlug || 'all'}:${sort}`;
-      const isPopularitySort = sort === 'popular' || sort === 'trending';
-
-      if (isPopularitySort) {
-        // Popularity metrics (views / isTrending) may be missing or zero. Firestore
-        // orderBy/where on those fields silently drops documents lacking the field,
-        // which emptied the Popular tab and broke tab-independent totals. Fetch a
-        // bounded window ordered by publishedAt, then re-sort and paginate in
-        // memory so zero-view/missing-metric articles stay eligible.
-        const bound = Math.max(500, page * pageSize);
-        const [countSnap, docsSnap] = await Promise.all([
-          base.count().get(),
-          base.orderBy('publishedAt', 'desc').limit(bound).get(),
-        ]);
-        const total = countSnap.data().count;
-        const allItems = docsSnap.docs.map((doc) => doc.data() as Article);
-        const filtered = this.filterAndSortInMemory(allItems, {
-          status,
-          categorySlug,
-          search: '',
-          sort,
-        });
-        const start = (page - 1) * pageSize;
-        const items = filtered.slice(start, start + pageSize);
-        return {
-          items,
-          total,
-          page,
-          pageSize,
-          hasMore: start + items.length < total,
-        };
-      }
-
-      const ordered = this.applySort(base, sort);
-      const getDocsSnap = async () => {
-        if (page <= 1) {
-          return ordered.limit(pageSize).get();
-        }
-        const prevCursorKey = `${filterKey}:${page - 1}:${pageSize}`;
-        const cachedCursor = useCursorCache ? this.cursorCache.get(prevCursorKey) : undefined;
-        let startAfterDoc =
-          cachedCursor && cachedCursor.expiresAt > now ? cachedCursor.doc : undefined;
-
-        if (!startAfterDoc) {
-          const offsetCount = (page - 1) * pageSize;
-          const skipSnap = await ordered.select('publishedAt').limit(offsetCount).get();
-          startAfterDoc = skipSnap.docs[skipSnap.docs.length - 1];
-        }
-
-        if (startAfterDoc) {
-          return ordered.startAfter(startAfterDoc).limit(pageSize).get();
-        }
-        return ordered.limit(0).get();
-      };
-
-      const [countSnap, docsSnap] = await Promise.all([base.count().get(), getDocsSnap()]);
-      const total = countSnap.data().count;
-      const items = docsSnap.docs.map((doc) => doc.data() as Article);
-      if (useCursorCache && docsSnap.docs.length > 0) {
-        this.cursorCache.set(`${filterKey}:${page}:${pageSize}`, {
-          expiresAt: now + CACHE_TTL_MS,
-          doc: docsSnap.docs[docsSnap.docs.length - 1],
-        });
-      }
-
+      const bound = Math.max(500, page * pageSize);
+      const docsSnap = await base.orderBy('publishedAt', 'desc').limit(bound).get();
+      const allItems = docsSnap.docs.map((doc) => doc.data() as Article);
+      const filtered = this.filterAndSortInMemory(allItems, {
+        status,
+        categorySlug,
+        search: '',
+        sort,
+        recentDays,
+      });
+      const total = filtered.length;
+      const start = (page - 1) * pageSize;
+      const items = filtered.slice(start, start + pageSize);
       return {
         items,
         total,
         page,
         pageSize,
-        hasMore: (page - 1) * pageSize + items.length < total,
+        hasMore: start + items.length < total,
       };
     } catch (err) {
       if (!isMissingIndexError(err)) throw err;
@@ -362,7 +317,9 @@ class ArticleRepository {
       status = 'published',
       page = 1,
       pageSize = 12,
+      recentDays: rd,
     } = params;
+    const recentDays = sort === 'latest' ? (rd ?? 7) : rd;
 
     const normalizedSearch = search?.trim() ?? '';
     const cacheKey = `${status}:${categorySlug || 'all'}:${sort}:${normalizedSearch}:${page}:${pageSize}`;
@@ -403,6 +360,7 @@ class ArticleRepository {
             pageSize,
             now,
             useCursorCache: true,
+            recentDays,
           });
           this.resetPrimaryCooldown();
           result.servingSource = 'primary';
@@ -420,7 +378,8 @@ class ArticleRepository {
                 page,
                 pageSize,
                 now,
-                useCursorCache: false,
+            useCursorCache: false,
+            recentDays,
               });
               result.servingSource = 'secondary';
             } catch (secondaryErr) {
