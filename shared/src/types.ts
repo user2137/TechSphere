@@ -98,7 +98,7 @@ export interface UserProfile {
 export interface SystemLog {
   id: string;
   level: 'info' | 'warn' | 'error';
-  service: 'collector' | 'ai' | 'translator' | 'publisher' | 'auth' | 'api';
+  service: 'collector' | 'ai' | 'translator' | 'publisher' | 'retention' | 'auth' | 'api';
   message: string;
   details?: Record<string, unknown>;
   createdAt: string;
@@ -158,6 +158,29 @@ export interface DashboardStats {
     lastAiProcessingAt?: string;
     nextScheduledExecution?: string;
   };
+  retention?: {
+    retentionDays: number;
+    lastCleanupAt?: string;
+    nextScheduledCleanup?: string;
+    expiredDetected: number;
+    deletedPrimary: number;
+    deletedSecondary: number;
+    pendingRetries: number;
+    lastError?: string;
+    dryRun: boolean;
+  };
+}
+
+export interface RetentionStats {
+  retentionDays: number;
+  lastCleanupAt?: string;
+  nextScheduledCleanup?: string;
+  expiredDetected: number;
+  deletedPrimary: number;
+  deletedSecondary: number;
+  pendingRetries: number;
+  lastError?: string;
+  dryRun: boolean;
 }
 
 export interface PaginatedResponse<T> {

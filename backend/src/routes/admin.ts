@@ -7,7 +7,9 @@ import { aiQueueService } from '../services/aiQueueService';
 import { collectorService } from '../services/collectorService';
 import { geminiService } from '../services/geminiService';
 import { replicationService } from '../services/replicationService';
+import { retentionService } from '../services/retentionService';
 import { getRecentLogs } from '../utils/logger';
+import { env } from '../config/env';
 
 const router = Router();
 
@@ -15,13 +17,15 @@ router.use(requireAdmin);
 
 router.get('/stats', async (_req, res, next) => {
   try {
-    const [baseStats, aiQueue] = await Promise.all([
+    const [baseStats, aiQueue, retention, gemini] = await Promise.all([
       articleRepository.getDashboardStats(),
       aiQueueService.getQueueStats(),
+      retentionService.getRetentionState(),
+      geminiService.getHealthStatus(),
     ]);
-    const gemini = geminiService.getHealthStatus();
     const stats = {
       ...baseStats,
+      retention,
       aiQueue,
       geminiHealth: {
         configured: gemini.configured,
@@ -253,6 +257,36 @@ router.post('/replicate-backfill', async (_req, res, next) => {
 router.post('/replicate-reconcile', async (_req, res, next) => {
   try {
     const result = await replicationService.reconcilePendingReplication(50);
+    res.json({ result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/retention', async (_req, res, next) => {
+  try {
+    const state = await retentionService.getRetentionState();
+    res.json({ retention: state });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const retentionRunSchema = z.object({
+  dryRun: z.boolean().default(false),
+  retentionDays: z.coerce.number().int().min(1).max(365).optional(),
+  batchSize: z.coerce.number().int().min(1).max(500).optional(),
+});
+
+router.post('/retention/run', async (req, res, next) => {
+  try {
+    const parsed = retentionRunSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid retention run payload' });
+      return;
+    }
+    const { dryRun = false, retentionDays, batchSize } = parsed.data;
+    const result = await retentionService.runCleanup(retentionDays ?? env.RETENTION_DAYS, dryRun, batchSize ?? 100);
     res.json({ result });
   } catch (err) {
     next(err);

@@ -12,6 +12,8 @@ import {
   LogOut,
   Radio,
   Star,
+  Clock,
+  Trash2,
 } from 'lucide-react';
 import { Article, DashboardStats, NewsSource, SystemLog } from '@techsphere/shared';
 import { useAuth } from '../context/AuthContext';
@@ -19,10 +21,12 @@ import { useToast } from '../context/ToastContext';
 import {
   fetchAdminArticles,
   fetchAdminLogs,
+  fetchAdminRetention,
   fetchAdminSources,
   fetchAdminStats,
   fetchAdminAutomation,
   toggleAdminSource,
+  triggerAdminCleanup,
   triggerAdminCollection,
   updateAdminArticleStatus,
 } from '../services/newsApi';
@@ -38,7 +42,7 @@ function Metric({ label, value, ok }: { label: string; value: ReactNode; ok?: bo
   );
 }
 
-type Tab = 'overview' | 'articles' | 'sources' | 'logs' | 'automation';
+type Tab = 'overview' | 'articles' | 'sources' | 'logs' | 'automation' | 'retention';
 
 export function AdminPage() {
   const { isAuthenticated, isAdmin, profile, loading: authLoading, getIdToken, logout } = useAuth();
@@ -50,8 +54,20 @@ export function AdminPage() {
   const [articles, setArticles] = useState<Article[]>([]);
   const [sources, setSources] = useState<NewsSource[]>([]);
   const [logs, setLogs] = useState<SystemLog[]>([]);
+  const [retention, setRetention] = useState<{
+    retentionDays: number;
+    lastCleanupAt?: string;
+    nextScheduledCleanup?: string;
+    expiredDetected: number;
+    deletedPrimary: number;
+    deletedSecondary: number;
+    pendingRetries: number;
+    lastError?: string;
+    dryRun: boolean;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [collecting, setCollecting] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   const [error, setError] = useState('');
 
   const loadDashboard = async () => {
@@ -112,6 +128,46 @@ export function AdminPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, isAuthenticated, isAdmin]);
+
+  useEffect(() => {
+    if (tab !== 'retention') return;
+    loadRetention();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, isAuthenticated, isAdmin]);
+
+  const loadRetention = async () => {
+    const token = await getIdToken();
+    if (!token) return;
+    try {
+      setRetention(await fetchAdminRetention(token));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load retention stats.';
+      setError(msg);
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleRunCleanup = async (dryRun: boolean) => {
+    const token = await getIdToken();
+    if (!token) return;
+    setCleaning(true);
+    try {
+      const res = await triggerAdminCleanup(token, { dryRun });
+      const label = dryRun ? 'Dry run' : 'Cleanup';
+      showToast(
+        `${label} complete: ${res.expiredDetected} expired detected, ${res.deletedPrimary} deleted (primary), ${res.deletedSecondary} deleted (secondary), ${res.pendingRetries} pending retry.`,
+        'success'
+      );
+      await loadRetention();
+      await loadDashboard();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Cleanup failed.';
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setCleaning(false);
+    }
+  };
 
   const handleTriggerCollection = async () => {
     const token = await getIdToken();
@@ -257,6 +313,7 @@ export function AdminPage() {
             { id: 'sources', label: `Sources (${sources.length})`, icon: Globe },
             { id: 'logs', label: `System Logs (${logs.length})`, icon: ShieldCheck },
             { id: 'automation', label: 'Automation Monitor', icon: Activity },
+            { id: 'retention', label: 'News Retention', icon: Clock },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -571,6 +628,54 @@ export function AdminPage() {
               </section>
             </>
           )}
+        </div>
+      )}
+
+      {!loading && tab === 'retention' && (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5">
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+              <Clock className="h-4 w-4" /> News Retention Policy
+            </h2>
+            <dl className="grid gap-1 text-xs text-[var(--text-secondary)] sm:grid-cols-3">
+              <div className="flex justify-between gap-2"><dt>Retention period</dt><dd className="font-mono">{retention?.retentionDays ?? '—'} days</dd></div>
+              <div className="flex justify-between gap-2"><dt>Last cleanup</dt><dd className="font-mono">{retention?.lastCleanupAt ? new Date(retention.lastCleanupAt).toLocaleString() : 'Never'}</dd></div>
+              <div className="flex justify-between gap-2"><dt>Next scheduled</dt><dd className="font-mono">{retention?.nextScheduledCleanup ? new Date(retention.nextScheduledCleanup).toLocaleString() : 'Not scheduled'}</dd></div>
+              <div className="flex justify-between gap-2"><dt>Expired detected</dt><dd className="font-mono">{retention?.expiredDetected ?? 0}</dd></div>
+              <div className="flex justify-between gap-2"><dt>Deleted from Primary</dt><dd className="font-mono">{retention?.deletedPrimary ?? 0}</dd></div>
+              <div className="flex justify-between gap-2"><dt>Deleted from Secondary</dt><dd className="font-mono">{retention?.deletedSecondary ?? 0}</dd></div>
+              <div className="flex justify-between gap-2"><dt>Pending retries</dt><dd className="font-mono text-amber-600 dark:text-amber-400">{retention?.pendingRetries ?? 0}</dd></div>
+            </dl>
+            {retention?.lastError && (
+              <p className="mt-3 text-xs text-red-600 dark:text-red-400 break-words">
+                Last error: {retention.lastError}
+              </p>
+            )}
+            <div className="mt-4 flex gap-3">
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => handleRunCleanup(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-4 py-2.5 text-xs font-semibold hover:bg-[var(--bg-muted)] disabled:opacity-50"
+              >
+                <Clock className={`h-3.5 w-3.5 ${cleaning ? 'animate-spin' : ''}`} />
+                Dry Run (no deletion)
+              </button>
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => handleRunCleanup(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className={`h-3.5 w-3.5 ${cleaning ? 'animate-spin' : ''}`} />
+                Run Cleanup Now
+              </button>
+            </div>
+            <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+              Articles older than {retention?.retentionDays ?? 7} days (by publishedAt, UTC) are removed from both Primary and
+              Secondary Firestore. User profiles, bookmarks, reading history, and AI queue records are preserved.
+            </p>
+          </div>
         </div>
       )}
 

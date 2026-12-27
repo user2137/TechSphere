@@ -831,7 +831,7 @@ class ArticleRepository {
   }
 
   async recordAutomationRun(
-    kind: 'ingestion' | 'ai',
+    kind: 'ingestion' | 'ai' | 'retention',
     summary: Record<string, unknown>
   ): Promise<void> {
     const now = new Date().toISOString();

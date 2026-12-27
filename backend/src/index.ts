@@ -17,6 +17,7 @@ import { aiQueueService } from './services/aiQueueService';
 import { geminiService } from './services/geminiService';
 import { newsDbCoordinator } from './services/newsDbCoordinator';
 import { replicationService } from './services/replicationService';
+import { retentionService } from './services/retentionService';
 
 initFirebase();
 
@@ -128,6 +129,28 @@ app.get('/api/cron/process-ai', async (req, res, next) => {
       activeNewsDatabase: newsDbCoordinator.getActiveNewsDb()?.role ?? 'none',
       result,
       reconcile,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Scheduled article retention cleanup (7-day expiry), authenticated via CRON_SECRET
+app.get('/api/cron/retention', async (req, res, next) => {
+  if (!isCronAuthorized(req)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  try {
+    if (!isFirebaseReady() && !isSecondaryFirebaseReady()) {
+      throw new Error('Firebase is not configured');
+    }
+    const result = await retentionService.runCleanup(env.RETENTION_DAYS, false, 100);
+    await articleRepository.recordAutomationRun('retention', result as unknown as Record<string, unknown>);
+    res.json({
+      ok: true,
+      activeNewsDatabase: newsDbCoordinator.getActiveNewsDb()?.role ?? 'none',
+      result,
     });
   } catch (err) {
     next(err);

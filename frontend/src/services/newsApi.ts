@@ -385,3 +385,37 @@ export async function fetchAdminLogs(token: string): Promise<SystemLog[]> {
   const data = await adminFetch<{ logs: SystemLog[] }>('/logs', token);
   return data.logs;
 }
+
+export async function fetchAdminRetention(token: string): Promise<{
+  retentionDays: number;
+  lastCleanupAt?: string;
+  nextScheduledCleanup?: string;
+  expiredDetected: number;
+  deletedPrimary: number;
+  deletedSecondary: number;
+  pendingRetries: number;
+  lastError?: string;
+  dryRun: boolean;
+}> {
+  const data = await adminFetch<{ retention: unknown }>('/retention', token);
+  return data.retention as never;
+}
+
+export async function triggerAdminCleanup(
+  token: string,
+  opts: { dryRun?: boolean; retentionDays?: number; batchSize?: number } = {}
+): Promise<{
+  expiredDetected: number;
+  deletedPrimary: number;
+  deletedSecondary: number;
+  pendingRetries: number;
+  dryRun: boolean;
+  lastError?: string;
+}> {
+  const data = await adminFetch<{ result: unknown }>(
+    '/retention/run',
+    token,
+    { method: 'POST', body: JSON.stringify(opts) }
+  );
+  return data.result as never;
+}
