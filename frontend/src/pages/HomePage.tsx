@@ -86,7 +86,7 @@ export function HomePage() {
       ? previousArticlesRef.current
       : articles;
 
-  const totalCount = data?.pages[0]?.total ?? displayedArticles.length;
+  const totalCount = data?.pages[0]?.total ?? null;
   const isShowingStale = Boolean(data?.pages.some((p) => p.isStale));
 
   const featured =
@@ -121,8 +121,8 @@ export function HomePage() {
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
             <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
             <span className="truncate text-[11px] sm:text-xs font-semibold text-[var(--text-secondary)]">
-              <span className="sm:hidden">Live Feed ({totalCount})</span>
-              <span className="hidden sm:inline">Live Global Feed ({totalCount} stories)</span>
+              <span className="sm:hidden">Live Feed ({totalCount ?? '…'})</span>
+              <span className="hidden sm:inline">Live Global Feed ({totalCount ?? '…'} stories)</span>
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-muted)] p-0.5 sm:gap-1.5 sm:bg-transparent sm:p-0 overflow-x-auto no-scrollbar swipe-rail">
@@ -335,7 +335,7 @@ export function HomePage() {
                   className="mt-8 flex flex-col items-center justify-center gap-3 border-t border-[var(--border-subtle)] pt-6 text-center"
                 >
                   <span className="text-xs font-medium text-[var(--text-muted)]">
-                    Showing {displayedArticles.length} of {totalCount} stories
+                    Showing {displayedArticles.length} of {totalCount ?? '…'} stories
                   </span>
                   {isFetchingNextPage && (
                     <span className="inline-flex items-center gap-2 text-xs font-semibold text-sky-600 dark:text-sky-400">
