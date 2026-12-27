@@ -98,11 +98,13 @@ export function AdminPage() {
       setAutoLoading(true);
       try {
         setAutomation(await fetchAdminAutomation(token, 1, 20));
-      } catch {
-        setError('Failed to load automation monitor.');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to load automation monitor.';
+        setError(msg);
       } finally {
         if (!cancelled) setAutoLoading(false);
       }
+
     };
     void load();
     return () => {

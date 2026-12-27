@@ -525,35 +525,38 @@ class AiQueueService {
   ): Promise<{ jobs: unknown[]; total: number; page: number; pageSize: number }> {
     const safePage = Math.max(1, page);
     const safeSize = Math.min(50, Math.max(1, pageSize));
-    return this.runWithFailover(
-      async (db) => {
-        const col = db.collection(AI_QUEUE_COL);
-        const totalSnap = await col.where('status', '==', 'failed').count().get();
-        const snap = await col
-          .where('status', '==', 'failed')
-          .orderBy('updatedAt', 'desc')
-          .limit(safeSize)
-          .offset((safePage - 1) * safeSize)
-          .get();
-        return {
-          jobs: snap.docs.map((d) => {
-            const data = d.data() as Record<string, unknown>;
-            return {
-              id: d.id,
+      return this.runWithFailover(
+        async (db) => {
+          const col = db.collection(AI_QUEUE_COL);
+          const snap = await col.where('status', '==', 'failed').limit(200).get();
+          const total = snap.size;
+          const sorted = snap.docs
+            .map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }))
+            .sort((a, b) => {
+              const ta = String(a.data.updatedAt ?? a.data.createdAt ?? '');
+              const tb = String(b.data.updatedAt ?? b.data.createdAt ?? '');
+              return tb.localeCompare(ta);
+            });
+          const start = (safePage - 1) * safeSize;
+          const pageDocs = sorted.slice(start, start + safeSize);
+          return {
+            jobs: pageDocs.map(({ id, data }) => ({
+              id,
               status: data.status,
               attempts: data.attempts,
               createdAt: data.createdAt,
               updatedAt: data.updatedAt,
-              lastError: sanitizeErrorMessage(data.lastError as string | undefined),
-            };
-          }),
-          total: totalSnap.data().count,
-          page: safePage,
-          pageSize: safeSize,
-        };
-      },
-      () => ({ jobs: [], total: 0, page: safePage, pageSize: safeSize })
-    );
+              lastError: AiQueueService.sanitizeErrorMessage(
+                data.lastError as string | undefined
+              ),
+            })),
+            total,
+            page: safePage,
+            pageSize: safeSize,
+          };
+        },
+        () => ({ jobs: [], total: 0, page: safePage, pageSize: safeSize })
+      );
   }
 }
 
