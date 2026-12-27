@@ -93,8 +93,15 @@ export function HomePage() {
     displayedArticles.filter((a) => a.isFeatured).length > 0
       ? displayedArticles.filter((a) => a.isFeatured).slice(0, 3)
       : displayedArticles.slice(0, 3);
+  const maxPublished = displayedArticles.reduce((m, a) => Math.max(m, new Date(a.publishedAt).getTime()), 0);
+  const trendingScore = (a: (typeof displayedArticles)[number]) => {
+    const ageHours = Math.max(0, (maxPublished - new Date(a.publishedAt).getTime()) / 3600000);
+    const engagement = (a.views ?? 0) + (a.crossSourceCount ?? 1);
+    const boost = a.isTrending ? 2 : 1;
+    return (engagement * boost) / (ageHours + 2);
+  };
   const trending = [...displayedArticles]
-    .sort((a, b) => Number(b.isTrending) - Number(a.isTrending) || b.views - a.views)
+    .sort((a, b) => trendingScore(b) - trendingScore(a))
     .slice(0, 5);
   const latest = displayedArticles.filter((a) => !featured.some((f) => f.id === a.id));
   const recommended = displayedArticles.slice(3, 6);

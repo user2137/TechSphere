@@ -173,15 +173,25 @@ class ArticleRepository {
     }
 
     if (params.status === 'published' && params.sort === 'trending') {
-      items = items.filter((a) => a.isTrending || (a.crossSourceCount ?? 1) > 1);
+      // No eligibility filter: all published articles are eligible for Trending,
+      // ranked by a transparent recency-weighted score (see sort below).
     }
 
     const sorted = [...items];
     if (params.sort === 'trending') {
+      const maxPublished = items.reduce(
+        (m, a) => Math.max(m, new Date(a.publishedAt).getTime()),
+        0
+      );
+      const score = (a: Article): number => {
+        const ageHours = Math.max(0, (maxPublished - new Date(a.publishedAt).getTime()) / 3600000);
+        const engagement = (a.views ?? 0) + (a.crossSourceCount ?? 1);
+        const boost = a.isTrending ? 2 : 1;
+        return (engagement * boost) / (ageHours + 2);
+      };
       sorted.sort(
         (a, b) =>
-          Number(b.isTrending) - Number(a.isTrending) ||
-          (b.views ?? 0) - (a.views ?? 0) ||
+          score(b) - score(a) ||
           new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
       );
     } else if (params.sort === 'popular') {

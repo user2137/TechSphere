@@ -69,7 +69,14 @@ function querySnapshotArticles(
 
   const sorted = [...items];
   if (sort === 'trending') {
-    sorted.sort((a, b) => Number(b.isTrending) - Number(a.isTrending) || b.views - a.views);
+    const maxPublished = items.reduce((m, a) => Math.max(m, new Date(a.publishedAt).getTime()), 0);
+    const score = (a: (typeof items)[number]) => {
+      const ageHours = Math.max(0, (maxPublished - new Date(a.publishedAt).getTime()) / 3600000);
+      const engagement = (a.views ?? 0) + (a.crossSourceCount ?? 1);
+      const boost = a.isTrending ? 2 : 1;
+      return (engagement * boost) / (ageHours + 2);
+    };
+    sorted.sort((a, b) => score(b) - score(a) || new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
   } else if (sort === 'popular') {
     sorted.sort((a, b) => (b.views ?? 0) - (a.views ?? 0) || new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
   } else {
