@@ -71,7 +71,7 @@ function querySnapshotArticles(
   if (sort === 'trending') {
     sorted.sort((a, b) => Number(b.isTrending) - Number(a.isTrending) || b.views - a.views);
   } else if (sort === 'popular') {
-    sorted.sort((a, b) => b.views - a.views);
+    sorted.sort((a, b) => (b.views ?? 0) - (a.views ?? 0) || new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
   } else {
     sorted.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
   }
