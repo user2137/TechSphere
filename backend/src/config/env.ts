@@ -65,8 +65,10 @@ if (!parsed.success) {
 
 export const env = {
   ...parsed.data,
-  adminEmailsList: parsed.data.ADMIN_EMAILS.split(',')
-    .map((e) => e.trim().toLowerCase())
+  adminEmailsList: parsed.data.ADMIN_EMAILS
+    .replace(/^["']|["']$/g, '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase().replace(/^["']|["']$/g, ''))
     .filter(Boolean),
   geminiFallbackModelsList: parsed.data.GEMINI_FALLBACK_MODELS.split(',')
     .map((m) => m.trim())
