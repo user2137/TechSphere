@@ -340,6 +340,8 @@ export interface GeminiProbeResult {
   model: string;
   modelUsed?: string;
   attemptedModels: string[];
+  attempts: { model: string; status: number | null; ok: boolean }[];
+  httpStatus: number | null;
   fallbackAttempts: number;
   durationMs: number;
   timestamp: string;

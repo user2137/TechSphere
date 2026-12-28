@@ -8,7 +8,7 @@ describe('Gemini model configuration (retired filtering)', () => {
   const originalFallbacks = env.geminiFallbackModelsList;
 
   beforeEach(() => {
-    env.GEMINI_MODEL = 'gemini-2.5-flash';
+    env.GEMINI_MODEL = 'gemini-3.8-flash';
     env.geminiFallbackModelsList = ['gemini-2.0-flash', 'gemini-2.5-flash-lite'];
   });
 
@@ -27,10 +27,11 @@ describe('Gemini model configuration (retired filtering)', () => {
     const svc = new GeminiService();
     const h = svc.getHealthStatus();
     expect(h.retiredConfiguredModels).toContain('gemini-2.0-flash');
+    expect(h.retiredConfiguredModels).toContain('gemini-2.5-flash-lite');
     // Retired models are not reported as fallback/active candidates.
     expect(h.fallbackModels).toContain('gemini-2.0-flash'); // still listed as configured
-    // activeModel is the primary (not retired)
-    expect(h.activeModel ?? h.model).toBe('gemini-2.5-flash');
+    // primary is the active model (not retired)
+    expect(h.activeModel ?? h.model).toBe('gemini-3.8-flash');
   });
 
   it('classifies a 2.0-flash 404 as non-permanent (retryable path, not dead-letter)', () => {
@@ -49,8 +50,26 @@ describe('probe does not create articles or queue jobs', () => {
       const probe = await new GeminiService().probeGeneration();
       // No API key -> returns failure without side effects; does not publish or enqueue.
       expect(probe.ok).toBe(false);
+      expect(probe.attemptedModels).toBeDefined();
+      expect(probe.attempts).toBeDefined();
+      expect(probe.httpStatus).toBeNull();
       const pendingAfter = (await aiQueueService.getQueueStats()).pending;
       expect(pendingAfter).toBe(pendingBefore);
+    } finally {
+      env.GEMINI_API_KEY = originalKey;
+    }
+  });
+
+  it('probe result includes attempt diagnostics (attempts/httpStatus) without secrets', async () => {
+    const originalKey = env.GEMINI_API_KEY;
+    env.GEMINI_API_KEY = '';
+    try {
+      const probe = await new GeminiService().probeGeneration();
+      expect(Array.isArray(probe.attempts)).toBe(true);
+      expect(probe.attemptedModels).toBeInstanceOf(Array);
+      expect(probe.httpStatus === null || typeof probe.httpStatus === 'number').toBe(true);
+      // sanitized error present when failing, but no key material
+      expect(JSON.stringify(probe)).not.toMatch(/AIza[0-9A-Za-z_-]{10,}/);
     } finally {
       env.GEMINI_API_KEY = originalKey;
     }

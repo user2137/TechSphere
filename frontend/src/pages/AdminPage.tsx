@@ -835,10 +835,20 @@ export function AdminPage() {
                 {probeResult.attemptedModels && probeResult.attemptedModels.length > 0 && (
                   <p className="mt-1 text-[var(--text-secondary)]">
                     Attempted: {probeResult.attemptedModels.join(' → ')}
+                    {probeResult.httpStatus !== null ? ` (last HTTP ${probeResult.httpStatus})` : ''}
                     {probeResult.fallbackAttempts > 0
                       ? ` (${probeResult.fallbackAttempts} fallback attempt${probeResult.fallbackAttempts > 1 ? 's' : ''})`
                       : ''}
                   </p>
+                )}
+                {probeResult.attempts && probeResult.attempts.length > 1 && (
+                  <ul className="mt-1 space-y-0.5">
+                    {probeResult.attempts.map((a, i) => (
+                      <li key={i} className="font-mono text-[var(--text-secondary)]">
+                        {a.model} → {a.ok ? `HTTP ${a.status ?? '?'} OK` : `HTTP ${a.status ?? 'ERR'} ${a.ok ? 'OK' : 'FAILED'}`}
+                      </li>
+                    ))}
+                  </ul>
                 )}
                 {probeResult.ok && probeResult.modelUsed && probeResult.modelUsed !== probeResult.model && (
                   <p className="mt-1 font-semibold text-amber-600 dark:text-amber-400">

@@ -61,7 +61,12 @@ const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
 const PERMANENT_AUTH_STATUS_CODES = new Set([401, 403]);
 const MODEL_REFRESH_TTL_MS = 5 * 60 * 1000;
 /** Models confirmed retired/unavailable; never attempted even if present in env overrides. */
-const RETIRED_GEMINI_MODELS = new Set(['gemini-2.0-flash', 'gemini-2.0-flash-lite']);
+const RETIRED_GEMINI_MODELS = new Set([
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+]);
 
 function extractHttpStatus(err: unknown): number | null {
   if (!err || typeof err !== 'object') return null;
@@ -347,6 +352,8 @@ export class GeminiService {
     model: string;
     modelUsed?: string;
     attemptedModels: string[];
+    attempts: { model: string; status: number | null; ok: boolean }[];
+    httpStatus: number | null;
     fallbackAttempts: number;
     durationMs: number;
     timestamp: string;
@@ -359,6 +366,8 @@ export class GeminiService {
         ok: false,
         model: env.GEMINI_MODEL,
         attemptedModels: [],
+        attempts: [],
+        httpStatus: null,
         fallbackAttempts: 0,
         durationMs: 0,
         timestamp: new Date(now).toISOString(),
@@ -377,6 +386,8 @@ export class GeminiService {
         ok: false,
         model: env.GEMINI_MODEL,
         attemptedModels: [],
+        attempts: [],
+        httpStatus: null,
         fallbackAttempts: 0,
         durationMs: Date.now() - started,
         timestamp,
@@ -394,6 +405,8 @@ export class GeminiService {
         model: env.GEMINI_MODEL,
         modelUsed: result.modelUsed,
         attemptedModels: result.attemptedModels,
+        attempts: result.attempts,
+        httpStatus: result.attempts[result.attempts.length - 1]?.status ?? null,
         fallbackAttempts: Math.max(0, result.attemptedModels.length - 1),
         durationMs: Date.now() - started,
         timestamp,
@@ -403,11 +416,16 @@ export class GeminiService {
       const classified = classifyGeminiError(err);
       this.recordFailure(err);
       const attempted = (err as Error & { attemptedModels?: string[] }).attemptedModels ?? [env.GEMINI_MODEL];
+      const attempts =
+        (err as Error & { attempts?: { model: string; status: number | null; ok: boolean }[] }).attempts ??
+        attempted.map((m) => ({ model: m, status: null, ok: false }));
       return {
         ok: false,
         model: env.GEMINI_MODEL,
         modelUsed: undefined,
         attemptedModels: attempted,
+        attempts,
+        httpStatus: attempts[attempts.length - 1]?.status ?? null,
         fallbackAttempts: Math.max(0, attempted.length - 1),
         durationMs: Date.now() - started,
         timestamp,
@@ -420,7 +438,7 @@ export class GeminiService {
     client: GoogleGenAI,
     prompt: string,
     maxRetriesPerModel = 2
-  ): Promise<{ text: string; modelUsed: string; attemptedModels: string[] }> {
+  ): Promise<{ text: string; modelUsed: string; attemptedModels: string[]; attempts: { model: string; status: number | null; ok: boolean }[] }> {
     if (this.isCircuitOpen()) {
       throw new Error(`Gemini circuit breaker is open until ${new Date(this.circuitOpenUntil).toISOString()}`);
     }
@@ -433,6 +451,7 @@ export class GeminiService {
     let lastError: unknown;
     let lastTriedModel: string | undefined;
     const attemptedModels: string[] = [];
+    const attempts: { model: string; status: number | null; ok: boolean }[] = [];
 
     for (const model of models) {
       lastTriedModel = model;
@@ -452,16 +471,19 @@ export class GeminiService {
           // counted in `retries`; successes/failures are never double-counted.
           await articleRepository.recordGeminiAttempt({ success: true, isRetry: attempt > 0 });
           this.recordSuccess(model);
+          attempts.push({ model, status: 200, ok: true });
           return {
             text: (response.text ?? '').trim(),
             modelUsed: model,
             attemptedModels,
+            attempts,
           };
         } catch (err) {
           lastError = err;
           const classified = classifyGeminiError(err);
           // Durable failure metric for this attempt (non-fatal if Firestore is down).
           await articleRepository.recordGeminiAttempt({ success: false, isRetry: attempt > 0 });
+          attempts.push({ model, status: classified.status, ok: false });
 
           if (classified.permanentAuth) {
             this.recordFailure(err, model);
@@ -489,7 +511,8 @@ export class GeminiService {
 
     this.recordFailure(lastError, lastTriedModel);
     const error = lastError ?? new Error('Gemini generation failed.');
-    (error as Error & { attemptedModels?: string[] }).attemptedModels = attemptedModels;
+    (error as Error & { attemptedModels?: string[]; attempts?: { model: string; status: number | null; ok: boolean }[] }).attemptedModels = attemptedModels;
+    (error as Error & { attemptedModels?: string[]; attempts?: { model: string; status: number | null; ok: boolean }[] }).attempts = attempts;
     throw error;
   }
 
