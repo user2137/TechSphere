@@ -33,7 +33,8 @@ export interface AiProcessedArticleResult {
 
 export interface GeminiHealthInfo {
   configured: boolean;
-  status: 'healthy' | 'degraded' | 'circuit_open' | 'unconfigured';
+  /** verified = a real generation succeeded on this instance; degraded = known failure; unknown = no generation evidence yet (cold start); unconfigured = no API key; circuit_open = circuit breaker open. */
+  status: 'verified' | 'degraded' | 'unknown' | 'unconfigured' | 'circuit_open';
   model: string;
   activeModel: string | undefined;
   fallbackModels: string[];
@@ -45,7 +46,13 @@ export interface GeminiHealthInfo {
   lastSuccessAt?: string;
   lastGenerationTestAt?: string;
   lastGenerationOk: boolean;
+  lastGenerationError?: string;
   lastModelError?: string;
+  lastConnectivityCheckAt?: string;
+  lastConnectivityOk?: boolean;
+  lastConnectivityError?: string;
+  /** True only when a real generateContent succeeded on this instance since the last reset. */
+  generationVerified: boolean;
 }
 
 const OFFICIAL_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com';
@@ -109,7 +116,20 @@ export function classifyGeminiError(err: unknown): {
   return { status, permanentAuth: false, retryable, message };
 }
 
-class GeminiService {
+/**
+ * Sanitize a Gemini error for safe exposure in health/read-only diagnostics.
+ * Redacts long token-like strings and API keys; never exposes secrets.
+ */
+export function sanitizeGeminiErrorForHealth(message: string | undefined): string | undefined {
+  if (!message) return undefined;
+  const redacted = message
+    .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
+    .replace(/AIza[0-9A-Za-z_-]+/g, '[redacted]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  return redacted.length > 300 ? `${redacted.slice(0, 300)}…` : redacted;
+}
+
+export class GeminiService {
   private client: GoogleGenAI | null = null;
   private unavailableModels = new Set<string>();
   private lastModelRefresh = 0;
@@ -119,6 +139,7 @@ class GeminiService {
   private lastSuccessAt: string | undefined;
   private lastGenerationTestAt = 0;
   private lastGenerationOk = false;
+  private lastGenerationError: string | undefined;
   private activeModel: string | undefined;
   private lastModelError: string | undefined;
   private lastConnectivityCheck: { at: number; ok: boolean; error?: string } | null = null;
@@ -188,6 +209,7 @@ class GeminiService {
     const classified = classifyGeminiError(err);
     this.lastError = classified.message;
     this.lastModelError = classified.message;
+    this.lastGenerationError = sanitizeGeminiErrorForHealth(classified.message);
     this.lastGenerationOk = false;
     this.consecutiveFailures++;
 
@@ -218,10 +240,15 @@ class GeminiService {
   getHealthStatus(): GeminiHealthInfo {
     const configured = this.isConfigured();
     const circuitOpen = this.isCircuitOpen();
-    let status: GeminiHealthInfo['status'] = 'healthy';
+    const hasGenerationEvidence = this.lastGenerationTestAt > 0;
+
+    let status: GeminiHealthInfo['status'];
     if (!configured) status = 'unconfigured';
     else if (circuitOpen) status = 'circuit_open';
+    else if (this.lastGenerationError) status = 'degraded';
     else if (this.consecutiveFailures > 0 || this.lastError) status = 'degraded';
+    else if (this.lastGenerationOk && hasGenerationEvidence) status = 'verified';
+    else status = 'unknown';
 
     return {
       configured,
@@ -233,13 +260,20 @@ class GeminiService {
       circuitOpen,
       circuitOpenUntil: circuitOpen ? new Date(this.circuitOpenUntil).toISOString() : undefined,
       consecutiveFailures: this.consecutiveFailures,
-      lastError: this.lastError,
+      lastError: sanitizeGeminiErrorForHealth(this.lastError),
       lastSuccessAt: this.lastSuccessAt,
       lastGenerationTestAt: this.lastGenerationTestAt
         ? new Date(this.lastGenerationTestAt).toISOString()
         : undefined,
       lastGenerationOk: this.lastGenerationOk,
-      lastModelError: this.lastModelError,
+      lastGenerationError: sanitizeGeminiErrorForHealth(this.lastGenerationError),
+      lastModelError: sanitizeGeminiErrorForHealth(this.lastModelError),
+      lastConnectivityCheckAt: this.lastConnectivityCheck
+        ? new Date(this.lastConnectivityCheck.at).toISOString()
+        : undefined,
+      lastConnectivityOk: this.lastConnectivityCheck?.ok,
+      lastConnectivityError: this.lastConnectivityCheck?.error,
+      generationVerified: Boolean(this.lastGenerationOk && hasGenerationEvidence),
     };
   }
 
@@ -309,7 +343,6 @@ class GeminiService {
       lastTriedModel = model;
       for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
         try {
-          articleRepository.incrementAiCalls(1);
           const timeoutPromise = new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error('Gemini request timeout')), env.GEMINI_TIMEOUT_MS)
           );
@@ -319,6 +352,9 @@ class GeminiService {
             timeoutPromise,
           ]);
 
+          // Durable, atomic per-UTC-day usage metric (success). Retries are
+          // counted in `retries`; successes/failures are never double-counted.
+          await articleRepository.recordGeminiAttempt({ success: true, isRetry: attempt > 0 });
           this.recordSuccess(model);
           return {
             text: (response.text ?? '').trim(),
@@ -327,6 +363,8 @@ class GeminiService {
         } catch (err) {
           lastError = err;
           const classified = classifyGeminiError(err);
+          // Durable failure metric for this attempt (non-fatal if Firestore is down).
+          await articleRepository.recordGeminiAttempt({ success: false, isRetry: attempt > 0 });
 
           if (classified.permanentAuth) {
             this.recordFailure(err, model);

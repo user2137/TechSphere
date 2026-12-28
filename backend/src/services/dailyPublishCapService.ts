@@ -34,6 +34,8 @@ export interface DailyCapMetrics {
   cap: number;
   remaining: number;
   counterAvailable: boolean;
+  docExists: boolean;
+  dbAvailable: boolean;
   publishingActiveRole: DbRole;
 }
 
@@ -71,7 +73,9 @@ class DailyPublishCapService {
     const active = await this.getActiveDb();
     const cap = this.cap();
     let count = 0;
-    let counterAvailable = false;
+    let docExists = false;
+    let dbAvailable = false;
+
     if (active) {
       try {
         const snap = await active.db
@@ -80,21 +84,30 @@ class DailyPublishCapService {
           .collection('entries')
           .doc(date)
           .get();
+        // A successful read means Firestore is reachable for this DB.
+        dbAvailable = true;
+        docExists = snap.exists;
         if (snap.exists) {
           const data = snap.data() as DailyCounterDoc;
           count = Number(data.count ?? 0);
-          counterAvailable = true;
         }
       } catch {
-        counterAvailable = false;
+        dbAvailable = false;
       }
     }
+
+    // counterAvailable is true when the active Firestore is reachable and the
+    // counter doc can be read (whether or not it exists yet). It is false only
+    // when there is no active DB or the read throws. Publication enforcement
+    // (tryReserveAndPublish) remains fail-closed independently of this metric.
     return {
       date,
       count,
       cap,
       remaining: Math.max(0, cap - count),
-      counterAvailable,
+      counterAvailable: dbAvailable,
+      docExists,
+      dbAvailable,
       publishingActiveRole: active?.role ?? 'primary',
     };
   }

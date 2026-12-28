@@ -9,6 +9,23 @@ import { dailyPublishCap } from './dailyPublishCapService';
 const AI_QUEUE_COL = 'ai_processing_queue';
 const DEFAULT_MAX_ATTEMPTS = 5;
 const STALE_LOCK_MS = 5 * 60 * 1000;
+const TRANSIENT_ERROR_PATTERN =
+  /quota|billing|rate limit|resource_exhausted|timeout|econn|502|503|504|500/i;
+
+/**
+ * Decide whether a failed AI generation should be dead-lettered or deferred for
+ * retry. Only genuine permanent authentication/permission errors are dead-lettered;
+ * every transient-looking failure (quota, billing, rate limit, 5xx, timeouts,
+ * "all models unavailable", network errors) is deferred for retry so an outage
+ * does not permanently lose queued articles.
+ */
+export function shouldDeadLetterFailure(
+  permanentError: boolean | undefined,
+  errorMessage?: string
+): boolean {
+  const transientLike = TRANSIENT_ERROR_PATTERN.test(errorMessage || '');
+  return Boolean(permanentError) && !transientLike;
+}
 
 const memoryQueue = new Map<string, AiQueueJob>();
 
@@ -363,13 +380,11 @@ class AiQueueService {
       sourceCredibilityScore: source?.credibilityScore ?? 0.85,
     });
     if (!ai.aiAvailable) {
-      const transientLike = /quota|billing|rate limit|resource_exhausted|timeout|econn|502|503|504|500/i.test(
-        ai.errorMessage || ''
-      );
       // Dead-letter only genuine permanent auth/permission errors. Transient-looking
-      // failures (quota, billing, rate limit, 5xx, timeouts) must be retried, not
-      // discarded, so an outage does not permanently lose queued articles.
-      const shouldDeadLetter = Boolean(ai.permanentError) && !transientLike;
+      // failures (quota, billing, rate limit, 5xx, timeouts, model-unavailable)
+      // must be retried, not discarded, so an outage does not permanently lose
+      // queued articles.
+      const shouldDeadLetter = shouldDeadLetterFailure(ai.permanentError, ai.errorMessage);
       if (shouldDeadLetter) {
         await this.saveJob({
           ...job,

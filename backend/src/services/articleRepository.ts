@@ -107,6 +107,47 @@ class ArticleRepository {
     this.aiCallsToday += count;
   }
 
+  /**
+   * Durable, atomic per-UTC-day Gemini usage counter (survives cold starts and
+   * concurrent serverless instances). Increments a single doc under
+   * system_state/usage/entries/{YYYY-MM-DD}. Each call is a real API attempt
+   * (retries are additional attempts and are counted as such); `retries` tracks
+   * attempt index > 0 so consumers can distinguish retries without double-counting
+   * a single logical generation in the `successes`/`failures` totals.
+   *
+   * Never throws: telemetry failure must not break generation.
+   */
+  async recordGeminiAttempt(opts: {
+    success: boolean;
+    isRetry?: boolean;
+  }): Promise<void> {
+    const db = getDb();
+    if (!db) return;
+    const date = new Date().toISOString().slice(0, 10);
+    try {
+      const ref = db
+        .collection('system_state')
+        .doc('usage')
+        .collection('entries')
+        .doc(date);
+      await ref.set(
+        {
+          date,
+          calls: FieldValue.increment(1),
+          successes: opts.success ? FieldValue.increment(1) : FieldValue.increment(0),
+          failures: opts.success ? FieldValue.increment(0) : FieldValue.increment(1),
+          retries: opts.isRetry ? FieldValue.increment(1) : FieldValue.increment(0),
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      logEvent('warn', 'api', 'Failed to record Gemini usage (non-fatal).', {
+        error: sanitizeFirestoreError(err),
+      });
+    }
+  }
+
   invalidateArticleCaches(): void {
     this.listCache.clear();
     this.slugCache.clear();
