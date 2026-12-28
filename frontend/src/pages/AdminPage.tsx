@@ -31,6 +31,7 @@ import {
   triggerAdminCleanup,
   triggerAdminCollection,
   updateAdminArticleStatus,
+  type GeminiProbeResult,
 } from '../services/newsApi';
 
 function Metric({ label, value, ok }: { label: string; value: ReactNode; ok?: boolean }) {
@@ -67,14 +68,7 @@ export function AdminPage() {
     lastError?: string;
     dryRun: boolean;
   } | null>(null);
-  const [probeResult, setProbeResult] = useState<{
-    ok: boolean;
-    model: string;
-    durationMs: number;
-    timestamp: string;
-    sanitizedError?: string;
-    skipped?: string;
-  } | null>(null);
+  const [probeResult, setProbeResult] = useState<GeminiProbeResult | null>(null);
   const [batchResult, setBatchResult] = useState<{
     perJob: { id: string; outcome: string }[];
     summary: Record<string, unknown>;
@@ -830,8 +824,27 @@ export function AdminPage() {
                   {probeResult.skipped ? ' (skipped)' : ''}
                 </p>
                 <p className="mt-1 text-[var(--text-secondary)]">
-                  Model: {probeResult.model} &middot; {probeResult.durationMs}ms &middot; {new Date(probeResult.timestamp).toLocaleString()}
+                  Primary selected: {probeResult.model}
+                  {probeResult.modelUsed && probeResult.modelUsed !== probeResult.model
+                    ? ` (succeeded via fallback: ${probeResult.modelUsed})`
+                    : probeResult.modelUsed
+                      ? ` (succeeded: ${probeResult.modelUsed})`
+                      : ''}{' '}
+                  &middot; {probeResult.durationMs}ms &middot; {new Date(probeResult.timestamp).toLocaleString()}
                 </p>
+                {probeResult.attemptedModels && probeResult.attemptedModels.length > 0 && (
+                  <p className="mt-1 text-[var(--text-secondary)]">
+                    Attempted: {probeResult.attemptedModels.join(' → ')}
+                    {probeResult.fallbackAttempts > 0
+                      ? ` (${probeResult.fallbackAttempts} fallback attempt${probeResult.fallbackAttempts > 1 ? 's' : ''})`
+                      : ''}
+                  </p>
+                )}
+                {probeResult.ok && probeResult.modelUsed && probeResult.modelUsed !== probeResult.model && (
+                  <p className="mt-1 font-semibold text-amber-600 dark:text-amber-400">
+                    Note: succeeded on a fallback model, not the primary.
+                  </p>
+                )}
                 {probeResult.sanitizedError && (
                   <p className="mt-1 break-words text-red-600 dark:text-red-400">Error: {probeResult.sanitizedError}</p>
                 )}

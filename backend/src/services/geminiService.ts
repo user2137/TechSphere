@@ -38,6 +38,7 @@ export interface GeminiHealthInfo {
   model: string;
   activeModel: string | undefined;
   fallbackModels: string[];
+  retiredConfiguredModels: string[];
   unavailableModels: string[];
   circuitOpen: boolean;
   circuitOpenUntil?: string;
@@ -59,6 +60,8 @@ const OFFICIAL_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com';
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
 const PERMANENT_AUTH_STATUS_CODES = new Set([401, 403]);
 const MODEL_REFRESH_TTL_MS = 5 * 60 * 1000;
+/** Models confirmed retired/unavailable; never attempted even if present in env overrides. */
+const RETIRED_GEMINI_MODELS = new Set(['gemini-2.0-flash', 'gemini-2.0-flash-lite']);
 
 function extractHttpStatus(err: unknown): number | null {
   if (!err || typeof err !== 'object') return null;
@@ -171,8 +174,16 @@ export class GeminiService {
 
   private getCandidateModels(): string[] {
     this.refreshModelAvailability();
-    const all = [env.GEMINI_MODEL, ...env.geminiFallbackModelsList];
-    return Array.from(new Set(all)).filter((m) => !this.unavailableModels.has(m));
+    const configured = [env.GEMINI_MODEL, ...env.geminiFallbackModelsList];
+    // Defense in depth: never call a retired model even if an env override lists it.
+    const active = configured.filter((m) => !RETIRED_GEMINI_MODELS.has(m));
+    return Array.from(new Set(active)).filter((m) => !this.unavailableModels.has(m));
+  }
+
+  /** Models present in the configured list but blocked as retired (never attempted). */
+  getRetiredConfiguredModels(): string[] {
+    const configured = [env.GEMINI_MODEL, ...env.geminiFallbackModelsList];
+    return Array.from(new Set(configured.filter((m) => RETIRED_GEMINI_MODELS.has(m))));
   }
 
   private refreshModelAvailability(): void {
@@ -258,6 +269,7 @@ export class GeminiService {
       model: env.GEMINI_MODEL,
       activeModel: this.activeModel,
       fallbackModels: env.geminiFallbackModelsList,
+      retiredConfiguredModels: this.getRetiredConfiguredModels(),
       unavailableModels: Array.from(this.unavailableModels),
       circuitOpen,
       circuitOpenUntil: circuitOpen ? new Date(this.circuitOpenUntil).toISOString() : undefined,
@@ -333,6 +345,9 @@ export class GeminiService {
   async probeGeneration(): Promise<{
     ok: boolean;
     model: string;
+    modelUsed?: string;
+    attemptedModels: string[];
+    fallbackAttempts: number;
     durationMs: number;
     timestamp: string;
     sanitizedError?: string;
@@ -343,6 +358,8 @@ export class GeminiService {
       return {
         ok: false,
         model: env.GEMINI_MODEL,
+        attemptedModels: [],
+        fallbackAttempts: 0,
         durationMs: 0,
         timestamp: new Date(now).toISOString(),
         skipped: `Rate-limited: wait ${Math.ceil((GeminiService.PROBE_COOLDOWN_MS - (now - this.lastProbeAt)) / 1000)}s before next probe.`,
@@ -356,27 +373,42 @@ export class GeminiService {
     if (!client) {
       const msg = 'GEMINI_API_KEY not configured';
       this.recordFailure(new Error(msg));
-      return { ok: false, model: env.GEMINI_MODEL, durationMs: Date.now() - started, timestamp, sanitizedError: sanitizeGeminiErrorForHealth(msg) };
+      return {
+        ok: false,
+        model: env.GEMINI_MODEL,
+        attemptedModels: [],
+        fallbackAttempts: 0,
+        durationMs: Date.now() - started,
+        timestamp,
+        sanitizedError: sanitizeGeminiErrorForHealth(msg),
+      };
     }
 
     const prompt =
       'Reply with only a short (under 40 words) factual one-sentence description of a recent technology trend. No markdown, no article.';
     try {
-      const { text } = await this.generateWithRetry(client, prompt, 1);
-      this.recordSuccess(env.GEMINI_MODEL);
+      const result = await this.generateWithRetry(client, prompt, 1);
+      this.recordSuccess(result.modelUsed);
       return {
-        ok: text.trim().length > 0,
+        ok: result.text.trim().length > 0,
         model: env.GEMINI_MODEL,
+        modelUsed: result.modelUsed,
+        attemptedModels: result.attemptedModels,
+        fallbackAttempts: Math.max(0, result.attemptedModels.length - 1),
         durationMs: Date.now() - started,
         timestamp,
-        sanitizedError: text.trim().length > 0 ? undefined : 'Empty response',
+        sanitizedError: result.text.trim().length > 0 ? undefined : 'Empty response',
       };
     } catch (err) {
       const classified = classifyGeminiError(err);
       this.recordFailure(err);
+      const attempted = (err as Error & { attemptedModels?: string[] }).attemptedModels ?? [env.GEMINI_MODEL];
       return {
         ok: false,
         model: env.GEMINI_MODEL,
+        modelUsed: undefined,
+        attemptedModels: attempted,
+        fallbackAttempts: Math.max(0, attempted.length - 1),
         durationMs: Date.now() - started,
         timestamp,
         sanitizedError: sanitizeGeminiErrorForHealth(classified.message),
@@ -388,7 +420,7 @@ export class GeminiService {
     client: GoogleGenAI,
     prompt: string,
     maxRetriesPerModel = 2
-  ): Promise<{ text: string; modelUsed: string }> {
+  ): Promise<{ text: string; modelUsed: string; attemptedModels: string[] }> {
     if (this.isCircuitOpen()) {
       throw new Error(`Gemini circuit breaker is open until ${new Date(this.circuitOpenUntil).toISOString()}`);
     }
@@ -400,9 +432,11 @@ export class GeminiService {
 
     let lastError: unknown;
     let lastTriedModel: string | undefined;
+    const attemptedModels: string[] = [];
 
     for (const model of models) {
       lastTriedModel = model;
+      if (!attemptedModels.includes(model)) attemptedModels.push(model);
       for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
         try {
           const timeoutPromise = new Promise<never>((_, reject) =>
@@ -421,6 +455,7 @@ export class GeminiService {
           return {
             text: (response.text ?? '').trim(),
             modelUsed: model,
+            attemptedModels,
           };
         } catch (err) {
           lastError = err;
@@ -453,7 +488,9 @@ export class GeminiService {
     }
 
     this.recordFailure(lastError, lastTriedModel);
-    throw lastError ?? new Error('Gemini generation failed.');
+    const error = lastError ?? new Error('Gemini generation failed.');
+    (error as Error & { attemptedModels?: string[] }).attemptedModels = attemptedModels;
+    throw error;
   }
 
   async processArticle(input: {

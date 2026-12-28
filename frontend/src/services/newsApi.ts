@@ -338,6 +338,9 @@ export async function fetchAdminAutomation(
 export interface GeminiProbeResult {
   ok: boolean;
   model: string;
+  modelUsed?: string;
+  attemptedModels: string[];
+  fallbackAttempts: number;
   durationMs: number;
   timestamp: string;
   sanitizedError?: string;
