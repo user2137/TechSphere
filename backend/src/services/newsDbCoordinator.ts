@@ -30,8 +30,21 @@ export function isEligibleFailoverError(err: unknown): boolean {
     );
   }
   const code = (err as { code?: unknown }).code;
-  // gRPC codes: 4=DEADLINE_EXCEEDED, 8=RESOURCE_EXHAUSTED, 13=INTERNAL, 14=UNAVAILABLE
-  if (code === 4 || code === 8 || code === 13 || code === 14) {
+  // Firestore Admin SDK error codes:
+  // HTTP status: 429=TOO_MANY_REQUESTS, 500=INTERNAL, 502=BAD_GATEWAY, 503=SERVICE_UNAVAILABLE, 504=GATEWAY_TIMEOUT
+  // gRPC numeric: 4=DEADLINE_EXCEEDED, 8=RESOURCE_EXHAUSTED, 13=INTERNAL, 14=UNAVAILABLE
+  // Firestore string codes: 'aborted', 'failed-precondition', 'unavailable', 'internal', 'resource-exhausted'
+  if (
+    code === 4 ||
+    code === 8 ||
+    code === 13 ||
+    code === 14 ||
+    code === 429 ||
+    code === 500 ||
+    code === 502 ||
+    code === 503 ||
+    code === 504
+  ) {
     return true;
   }
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
@@ -41,7 +54,11 @@ export function isEligibleFailoverError(err: unknown): boolean {
     msg.includes('unavailable') ||
     msg.includes('deadline_exceeded') ||
     msg.includes('econnreset') ||
-    msg.includes('etimedout')
+    msg.includes('etimedout') ||
+    msg.includes('aborted') ||
+    msg.includes('failed-precondition') ||
+    msg.includes('service unavailable') ||
+    msg.includes('internal error')
   );
 }
 

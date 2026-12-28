@@ -132,106 +132,139 @@ class DailyPublishCapService {
       return { outcome: 'blocked', date, count: 0, cap, reason: 'counter_unavailable' };
     }
 
-    try {
-      const result = await active.db.runTransaction(async (tx) => {
-        const counterRef = this.counterDocRef(active.db, date);
-        const counterSnap = await tx.get(counterRef);
-        const counter: DailyCounterDoc = counterSnap.exists
-          ? (counterSnap.data() as DailyCounterDoc)
-          : emptyCounter(date);
+    const maxRetries = 2;
+    let lastErr: unknown;
 
-        // Reset counter if it is from a previous UTC day.
-        if (counter.date !== date) {
-          counter.date = date;
-          counter.count = 0;
-          counter.publishedIds = [];
-          counter.reservations = {};
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const result = await active.db.runTransaction(async (tx) => {
+          const counterRef = this.counterDocRef(active.db, date);
+          const counterSnap = await tx.get(counterRef);
+          const counter: DailyCounterDoc = counterSnap.exists
+            ? (counterSnap.data() as DailyCounterDoc)
+            : emptyCounter(date);
+
+          // Reset counter if it is from a previous UTC day.
+          if (counter.date !== date) {
+            counter.date = date;
+            counter.count = 0;
+            counter.publishedIds = [];
+            counter.reservations = {};
+          }
+
+          if (counter.publishedIds.includes(articleId)) {
+            // Already counted today — do not increment again (idempotent).
+            return { outcome: 'granted', date, countAfter: counter.count, alreadyCounted: true } as const;
+          }
+
+          if (counter.count >= cap) {
+            return { outcome: 'blocked', date, count: counter.count, cap, reason: 'cap_reached' } as const;
+          }
+
+          // Reserve a slot.
+          counter.count += 1;
+          counter.publishedIds.push(articleId);
+          counter.updatedAt = new Date().toISOString();
+          tx.set(counterRef, counter, { merge: true });
+
+          // Update the article within the same transaction so the slot and the
+          // publication decision are atomic (single DB).
+          const articleRef = active.db.collection('articles').doc(articleId);
+          const articleSnap = await tx.get(articleRef);
+          if (!articleSnap.exists) {
+            // Slot reserved but article missing — roll back by decrementing.
+            counter.count -= 1;
+            counter.publishedIds = counter.publishedIds.filter((id) => id !== articleId);
+            throw new Error('ARTICLE_MISSING');
+          }
+          const updated: Article = { ...(articleSnap.data() as Article), ...patch, status: 'published' as ArticleStatus };
+          tx.set(articleRef, updated, { merge: true });
+
+          return { outcome: 'granted', date, countAfter: counter.count, alreadyCounted: false } as const;
+        });
+
+        // Best-effort replication of the article + counter to the peer DB so failover
+        // stays consistent. If the peer is unavailable, replication is retried via
+        // the pending-delete/upsert queues.
+        const writtenRole = active.role;
+        const updatedArticle = await this.getByIdFallback(articleId);
+        if (updatedArticle && writtenRole === 'primary') {
+          await replicationService.replicateArticleState(updatedArticle, 'primary');
         }
-
-        if (counter.publishedIds.includes(articleId)) {
-          // Already counted today — do not increment again (idempotent).
-          return { outcome: 'granted', date, countAfter: counter.count, alreadyCounted: true } as const;
-        }
-
-        if (counter.count >= cap) {
-          return { outcome: 'blocked', date, count: counter.count, cap, reason: 'cap_reached' } as const;
-        }
-
-        // Reserve a slot.
-        counter.count += 1;
-        counter.publishedIds.push(articleId);
-        counter.updatedAt = new Date().toISOString();
-        tx.set(counterRef, counter, { merge: true });
-
-        // Update the article within the same transaction so the slot and the
-        // publication decision are atomic (single DB).
-        const articleRef = active.db.collection('articles').doc(articleId);
-        const articleSnap = await tx.get(articleRef);
-        if (!articleSnap.exists) {
-          // Slot reserved but article missing — roll back by decrementing.
-          counter.count -= 1;
-          counter.publishedIds = counter.publishedIds.filter((id) => id !== articleId);
-          throw new Error('ARTICLE_MISSING');
-        }
-        const updated: Article = { ...(articleSnap.data() as Article), ...patch, status: 'published' as ArticleStatus };
-        tx.set(articleRef, updated, { merge: true });
-
-        return { outcome: 'granted', date, countAfter: counter.count, alreadyCounted: false } as const;
-      });
-
-      // Best-effort replication of the article + counter to the peer DB so failover
-      // stays consistent. If the peer is unavailable, replication is retried via
-      // the pending-delete/upsert queues.
-      const writtenRole = active.role;
-      const updatedArticle = await this.getByIdFallback(articleId);
-      if (updatedArticle && writtenRole === 'primary') {
-        await replicationService.replicateArticleState(updatedArticle, 'primary');
-      }
-      // Replicate counter doc to peer best-effort.
-      if (writtenRole === 'primary' && isSecondaryFirebaseReady()) {
-        const peer = getSecondaryDb();
-        if (peer) {
-          try {
-            const peerSnap = await active.db
-              .collection(SYSTEM_STATE_COL)
-              .doc('dailyPublish')
-              .collection('entries')
-              .doc(date)
-              .get();
-            if (peerSnap.exists) {
-              const counterData = peerSnap.data();
-              if (counterData) {
-                await peer
-                  .collection(SYSTEM_STATE_COL)
-                  .doc('dailyPublish')
-                  .collection('entries')
-                  .doc(date)
-                  .set(counterData, { merge: true });
+        // Replicate counter doc to peer best-effort.
+        if (writtenRole === 'primary' && isSecondaryFirebaseReady()) {
+          const peer = getSecondaryDb();
+          if (peer) {
+            try {
+              const peerSnap = await active.db
+                .collection(SYSTEM_STATE_COL)
+                .doc('dailyPublish')
+                .collection('entries')
+                .doc(date)
+                .get();
+              if (peerSnap.exists) {
+                const counterData = peerSnap.data();
+                if (counterData) {
+                  await peer
+                    .collection(SYSTEM_STATE_COL)
+                    .doc('dailyPublish')
+                    .collection('entries')
+                    .doc(date)
+                    .set(counterData, { merge: true });
+                }
               }
+            } catch {
+              // Replication failure is non-fatal; reconciliation retries it.
             }
-          } catch {
-            // Replication failure is non-fatal; reconciliation retries it.
           }
         }
-      }
 
-      return result;
-    } catch (err) {
-      if (err instanceof Error && err.message === 'ARTICLE_MISSING') {
+        return result;
+      } catch (err) {
+        lastErr = err;
+        if (err instanceof Error && err.message === 'ARTICLE_MISSING') {
+          logEvent('error', 'ai', 'Daily publish article missing; slot released.', {
+            articleId,
+            date,
+            error: sanitizeFirestoreError(err),
+          });
+          return { outcome: 'blocked', date, count: 0, cap, reason: 'counter_unavailable' };
+        }
+        if (isEligibleFailoverError(err)) {
+          newsDbCoordinator.tripCooldown(active.role, err);
+          const msg = sanitizeFirestoreError(err);
+          logEvent('warn', 'ai', 'Daily publish counter transaction failover error; retrying.', {
+            articleId,
+            date,
+            attempt,
+            error: msg,
+          });
+          if (attempt < maxRetries) {
+            await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+            continue;
+          }
+          return { outcome: 'blocked', date, count: 0, cap, reason: 'counter_unavailable' };
+        }
+        // Non-retryable transaction failure -> fail closed (do not publish).
+        logEvent('error', 'ai', 'Daily publish counter transaction failed; publication deferred.', {
+          articleId,
+          date,
+          attempt,
+          error: sanitizeFirestoreError(err),
+          code: (err as { code?: unknown })?.code,
+        });
         return { outcome: 'blocked', date, count: 0, cap, reason: 'counter_unavailable' };
       }
-      if (isEligibleFailoverError(err)) {
-        newsDbCoordinator.tripCooldown(active.role, err);
-        return { outcome: 'blocked', date, count: 0, cap, reason: 'counter_unavailable' };
-      }
-      // Counter unavailable / transaction failure -> fail closed (do not publish).
-      logEvent('error', 'ai', 'Daily publish counter unavailable; publication deferred.', {
-        articleId,
-        date,
-        error: sanitizeFirestoreError(err),
-      });
-      return { outcome: 'blocked', date, count: 0, cap, reason: 'counter_unavailable' };
     }
+
+    // Should not reach here, but handle gracefully.
+    logEvent('error', 'ai', 'Daily publish counter transaction exhausted retries.', {
+      articleId,
+      date,
+      error: sanitizeFirestoreError(lastErr),
+      code: (lastErr as { code?: unknown })?.code,
+    });
+    return { outcome: 'blocked', date, count: 0, cap, reason: 'counter_unavailable' };
   }
 
   private async getByIdFallback(articleId: string): Promise<Article | null> {
