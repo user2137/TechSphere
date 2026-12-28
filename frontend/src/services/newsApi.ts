@@ -335,6 +335,38 @@ export async function fetchAdminAutomation(
   return data.automation as never;
 }
 
+export interface GeminiProbeResult {
+  ok: boolean;
+  model: string;
+  durationMs: number;
+  timestamp: string;
+  sanitizedError?: string;
+  skipped?: string;
+}
+
+export interface BoundedBatchResult {
+  perJob: { id: string; outcome: string }[];
+  summary: Record<string, unknown>;
+  capBefore: { count: number; remaining: number; counterAvailable: boolean } | null;
+  capAfter: { count: number; remaining: number; counterAvailable: boolean } | null;
+  skippedLockActive: boolean;
+  skippedCircuitOpen: boolean;
+  stoppedReason?: string;
+}
+
+export async function probeGemini(token: string): Promise<GeminiProbeResult> {
+  const data = await adminFetch<{ probe: GeminiProbeResult }>('/gemini/probe', token, { method: 'POST' });
+  return data.probe;
+}
+
+export async function runAiBatch(token: string, maxJobs: number): Promise<BoundedBatchResult> {
+  const data = await adminFetch<{ result: BoundedBatchResult }>('/ai/run-batch', token, {
+    method: 'POST',
+    body: JSON.stringify({ maxJobs }),
+  });
+  return data.result;
+}
+
 export async function fetchAdminArticles(
   token: string,
   status = 'all'

@@ -328,6 +328,164 @@ class AiQueueService {
     }
   }
 
+  /**
+   * Bounded admin test batch: processes at most `maxJobs` (1..3) eligible pending
+   * jobs using the normal production worker, the automation lock, the Gemini
+   * circuit breaker, and the authoritative dailyPublishCap (per-job reservation).
+   * Stops before starting if the daily counter is unavailable (fail-closed).
+   * Returns per-job outcomes and before/after daily counter snapshots.
+   * Dead-letter (failed) jobs are never selected (getDueJobs excludes them).
+   */
+  async runBoundedTestBatch(
+    maxJobs: number,
+    deadlineMs = 120_000
+  ): Promise<{
+    perJob: { id: string; outcome: string }[];
+    summary: AiQueueBatchResult;
+    capBefore: { count: number; remaining: number; counterAvailable: boolean } | null;
+    capAfter: { count: number; remaining: number; counterAvailable: boolean } | null;
+    skippedLockActive: boolean;
+    skippedCircuitOpen: boolean;
+    stoppedReason?: string;
+  }> {
+    const capped = Math.max(1, Math.min(3, Math.floor(Number(maxJobs) || 1)));
+    const deadline = Date.now() + deadlineMs;
+    const lockOwner = `ai-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const capBefore = await dailyPublishCap.getMetricsSafe();
+    if (!capBefore || !capBefore.counterAvailable) {
+      return {
+        perJob: [],
+        summary: this.emptyResult(),
+        capBefore: capBefore
+          ? { count: capBefore.count, remaining: capBefore.remaining, counterAvailable: false }
+          : null,
+        capAfter: null,
+        skippedLockActive: false,
+        skippedCircuitOpen: false,
+        stoppedReason: 'Daily publishing counter unavailable (fail-closed); not starting test batch.',
+      };
+    }
+
+    const result = this.emptyResult();
+    const acquired = await articleRepository.acquireAutomationLock('process-ai', 120_000, lockOwner);
+    if (!acquired) {
+      return {
+        perJob: [],
+        summary: result,
+        capBefore: { count: capBefore.count, remaining: capBefore.remaining, counterAvailable: true },
+        capAfter: null,
+        skippedLockActive: true,
+        skippedCircuitOpen: false,
+        stoppedReason: 'Another AI worker lock is active; not starting test batch.',
+      };
+    }
+
+    const perJob: { id: string; outcome: string }[] = [];
+    try {
+      result.recoveredStale = await this.recoverStaleJobs();
+
+      if (geminiService.isCircuitOpen()) {
+        result.skippedCircuitOpen = true;
+        return {
+          perJob,
+          summary: result,
+          capBefore: { count: capBefore.count, remaining: capBefore.remaining, counterAvailable: true },
+          capAfter: null,
+          skippedLockActive: false,
+          skippedCircuitOpen: true,
+          stoppedReason: 'Gemini circuit breaker is open; not starting test batch.',
+        };
+      }
+
+      const jobs = await this.getDueJobs(capped);
+      if (jobs.length === 0) {
+        return {
+          perJob,
+          summary: result,
+          capBefore: { count: capBefore.count, remaining: capBefore.remaining, counterAvailable: true },
+          capAfter: { count: capBefore.count, remaining: capBefore.remaining, counterAvailable: true },
+          skippedLockActive: false,
+          skippedCircuitOpen: false,
+          stoppedReason: 'No eligible pending/retry jobs due; nothing processed.',
+        };
+      }
+
+      const sources = await articleRepository.listSources();
+      const sourceById = new Map<string, NewsSource>(sources.map((s) => [s.id, s]));
+
+      const concurrency = Math.max(1, Math.min(env.AI_QUEUE_CONCURRENCY, 3, capped));
+      for (let i = 0; i < jobs.length; i += concurrency) {
+        if (Date.now() > deadline || geminiService.isCircuitOpen()) {
+          if (geminiService.isCircuitOpen()) result.skippedCircuitOpen = true;
+          break;
+        }
+        const slice = jobs.slice(i, i + concurrency);
+        for (const job of slice) {
+          if (Date.now() > deadline || geminiService.isCircuitOpen()) break;
+          await this.respectRpmLimit();
+          result.picked++;
+
+          const before = { ...result };
+          await this.processSingleJob(job, sourceById.get(job.sourceId), result);
+          const delta = {
+            completed: result.completed - before.completed,
+            published: result.published - before.published,
+            queuedForReview: result.queuedForReview - before.queuedForReview,
+            deferred: result.deferred - before.deferred,
+            retryScheduled: result.retryScheduled - before.retryScheduled,
+            failed: result.failed - before.failed,
+          };
+          const outcome =
+            delta.published > 0
+              ? 'published'
+              : delta.queuedForReview > 0
+                ? 'queued_for_review'
+                : delta.retryScheduled > 0
+                  ? 'retry_scheduled'
+                  : delta.failed > 0
+                    ? 'failed'
+                    : delta.deferred > 0
+                      ? 'deferred'
+                      : delta.completed > 0
+                        ? 'completed'
+                        : 'no_change';
+          perJob.push({ id: job.id, outcome });
+        }
+      }
+
+      const capAfter = await dailyPublishCap.getMetricsSafe();
+      logEvent('info', 'ai', 'Bounded admin test batch completed.', { perJob: perJob.length, ...result });
+      return {
+        perJob,
+        summary: result,
+        capBefore: { count: capBefore.count, remaining: capBefore.remaining, counterAvailable: true },
+        capAfter: capAfter
+          ? { count: capAfter.count, remaining: capAfter.remaining, counterAvailable: capAfter.counterAvailable }
+          : null,
+        skippedLockActive: false,
+        skippedCircuitOpen: false,
+      };
+    } finally {
+      await articleRepository.releaseAutomationLock('process-ai', lockOwner).catch(() => {});
+    }
+  }
+
+  private emptyResult(): AiQueueBatchResult {
+    return {
+      recoveredStale: 0,
+      picked: 0,
+      completed: 0,
+      published: 0,
+      queuedForReview: 0,
+      deferred: 0,
+      retryScheduled: 0,
+      failed: 0,
+      skippedCircuitOpen: false,
+      skippedLockActive: false,
+    };
+  }
+
   private async processSingleJob(
     job: AiQueueJob,
     source: NewsSource | undefined,

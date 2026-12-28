@@ -175,6 +175,8 @@ export interface DashboardStats {
     cap: number;
     remaining: number;
     counterAvailable: boolean;
+    docExists: boolean;
+    dbAvailable: boolean;
     publishingActiveRole: 'primary' | 'secondary';
   };
 }

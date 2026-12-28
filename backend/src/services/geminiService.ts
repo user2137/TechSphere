@@ -143,6 +143,8 @@ export class GeminiService {
   private activeModel: string | undefined;
   private lastModelError: string | undefined;
   private lastConnectivityCheck: { at: number; ok: boolean; error?: string } | null = null;
+  private lastProbeAt = 0;
+  private static readonly PROBE_COOLDOWN_MS = 60_000;
 
   private isConfigured(): boolean {
     return Boolean(
@@ -318,6 +320,66 @@ export class GeminiService {
         model: env.GEMINI_MODEL,
         latencyMs: Date.now() - start,
         error: classified.message,
+      };
+    }
+  }
+
+    /**
+   * Harmless Gemini generation probe (admin-only). Generates a short test
+   * response using the configured model/fallbacks. Creates NO article and NO
+   * queue job. Updates durable in-memory health evidence (lastGeneration*).
+   * Rate-limited to one probe per 60s per instance. Never returns secrets.
+   */
+  async probeGeneration(): Promise<{
+    ok: boolean;
+    model: string;
+    durationMs: number;
+    timestamp: string;
+    sanitizedError?: string;
+    skipped?: string;
+  }> {
+    const now = Date.now();
+    if (now - this.lastProbeAt < GeminiService.PROBE_COOLDOWN_MS) {
+      return {
+        ok: false,
+        model: env.GEMINI_MODEL,
+        durationMs: 0,
+        timestamp: new Date(now).toISOString(),
+        skipped: `Rate-limited: wait ${Math.ceil((GeminiService.PROBE_COOLDOWN_MS - (now - this.lastProbeAt)) / 1000)}s before next probe.`,
+      };
+    }
+    this.lastProbeAt = now;
+
+    const started = Date.now();
+    const timestamp = new Date().toISOString();
+    const client = this.getClient();
+    if (!client) {
+      const msg = 'GEMINI_API_KEY not configured';
+      this.recordFailure(new Error(msg));
+      return { ok: false, model: env.GEMINI_MODEL, durationMs: Date.now() - started, timestamp, sanitizedError: sanitizeGeminiErrorForHealth(msg) };
+    }
+
+    const prompt =
+      'Reply with only a short (under 40 words) factual one-sentence description of a recent technology trend. No markdown, no article.';
+    try {
+      const { text } = await this.generateWithRetry(client, prompt, 1);
+      this.recordSuccess(env.GEMINI_MODEL);
+      return {
+        ok: text.trim().length > 0,
+        model: env.GEMINI_MODEL,
+        durationMs: Date.now() - started,
+        timestamp,
+        sanitizedError: text.trim().length > 0 ? undefined : 'Empty response',
+      };
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      this.recordFailure(err);
+      return {
+        ok: false,
+        model: env.GEMINI_MODEL,
+        durationMs: Date.now() - started,
+        timestamp,
+        sanitizedError: sanitizeGeminiErrorForHealth(classified.message),
       };
     }
   }

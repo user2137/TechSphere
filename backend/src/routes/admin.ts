@@ -296,6 +296,42 @@ router.post('/retention/run', async (req, res, next) => {
   }
 });
 
+router.post('/gemini/probe', async (_req, res, next) => {
+  try {
+    const result = await geminiService.probeGeneration();
+    res.json({ probe: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const runBatchSchema = z.object({
+  maxJobs: z.coerce.number().int().min(1).max(3),
+});
+
+router.post('/ai/run-batch', async (req, res, next) => {
+  try {
+    const parsed = runBatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'maxJobs must be an integer from 1 to 3' });
+      return;
+    }
+    // Pre-execute: verify active Firestore + daily counter availability; stop if unavailable.
+    const capBefore = await dailyPublishCap.getMetricsSafe();
+    if (!capBefore || !capBefore.counterAvailable) {
+      res.status(423).json({
+        error: 'Daily publishing counter unavailable (fail-closed); not starting test batch.',
+        cap: capBefore,
+      });
+      return;
+    }
+    const result = await aiQueueService.runBoundedTestBatch(parsed.data.maxJobs);
+    res.json({ result });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/logs', (_req, res) => {
   res.json({ logs: getRecentLogs(150) });
 });

@@ -25,6 +25,8 @@ import {
   fetchAdminSources,
   fetchAdminStats,
   fetchAdminAutomation,
+  probeGemini,
+  runAiBatch,
   toggleAdminSource,
   triggerAdminCleanup,
   triggerAdminCollection,
@@ -42,7 +44,7 @@ function Metric({ label, value, ok }: { label: string; value: ReactNode; ok?: bo
   );
 }
 
-type Tab = 'overview' | 'articles' | 'sources' | 'logs' | 'automation' | 'retention';
+type Tab = 'overview' | 'articles' | 'sources' | 'logs' | 'automation' | 'retention' | 'ai-diagnostics';
 
 export function AdminPage() {
   const { isAuthenticated, isAdmin, profile, loading: authLoading, getIdToken, logout } = useAuth();
@@ -65,6 +67,26 @@ export function AdminPage() {
     lastError?: string;
     dryRun: boolean;
   } | null>(null);
+  const [probeResult, setProbeResult] = useState<{
+    ok: boolean;
+    model: string;
+    durationMs: number;
+    timestamp: string;
+    sanitizedError?: string;
+    skipped?: string;
+  } | null>(null);
+  const [batchResult, setBatchResult] = useState<{
+    perJob: { id: string; outcome: string }[];
+    summary: Record<string, unknown>;
+    capBefore: { count: number; remaining: number; counterAvailable: boolean } | null;
+    capAfter: { count: number; remaining: number; counterAvailable: boolean } | null;
+    skippedLockActive: boolean;
+    skippedCircuitOpen: boolean;
+    stoppedReason?: string;
+  } | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [runningBatch, setRunningBatch] = useState(false);
+  const [confirmBatch, setConfirmBatch] = useState(false);
   const [loading, setLoading] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [cleaning, setCleaning] = useState(false);
@@ -135,6 +157,12 @@ export function AdminPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, isAuthenticated, isAdmin]);
 
+  useEffect(() => {
+    if (tab !== 'ai-diagnostics') return;
+    void loadDashboard();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, isAuthenticated, isAdmin]);
+
   const loadRetention = async () => {
     const token = await getIdToken();
     if (!token) return;
@@ -166,6 +194,59 @@ export function AdminPage() {
       showToast(msg, 'error');
     } finally {
       setCleaning(false);
+    }
+  };
+
+  const handleRunGeminiProbe = async () => {
+    const token = await getIdToken();
+    if (!token) return;
+    setProbing(true);
+    try {
+      const res = await probeGemini(token);
+      setProbeResult(res);
+      showToast(
+        res.skipped
+          ? `Probe skipped: ${res.skipped}`
+          : res.ok
+            ? `Gemini probe OK (${res.model}, ${res.durationMs}ms).`
+            : `Gemini probe failed: ${res.sanitizedError ?? 'unknown'}`,
+        res.ok ? 'success' : 'error'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Probe failed.';
+      setProbeResult(null);
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleRunTestBatch = async (maxJobs: number) => {
+    const token = await getIdToken();
+    if (!token) return;
+    setRunningBatch(true);
+    setConfirmBatch(false);
+    try {
+      const res = await runAiBatch(token, maxJobs);
+      setBatchResult(res);
+      const pub = (res.summary?.published as number) ?? 0;
+      const ret = (res.summary?.retryScheduled as number) ?? 0;
+      const fail = (res.summary?.failed as number) ?? 0;
+      showToast(
+        res.stoppedReason
+          ? `Test batch stopped: ${res.stoppedReason}`
+          : `Test batch: ${pub} published, ${ret} retry-scheduled, ${fail} failed.`,
+        pub > 0 || ret > 0 ? 'success' : 'error'
+      );
+      await loadDashboard();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Test batch failed.';
+      setBatchResult(null);
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setRunningBatch(false);
     }
   };
 
@@ -314,6 +395,7 @@ export function AdminPage() {
             { id: 'logs', label: `System Logs (${logs.length})`, icon: ShieldCheck },
             { id: 'automation', label: 'Automation Monitor', icon: Activity },
             { id: 'retention', label: 'News Retention', icon: Clock },
+            { id: 'ai-diagnostics', label: 'AI Diagnostics', icon: Activity },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -718,6 +800,116 @@ export function AdminPage() {
               Articles older than {retention?.retentionDays ?? 7} days (by publishedAt, UTC) are removed from both Primary and
               Secondary Firestore. User profiles, bookmarks, reading history, and AI queue records are preserved.
             </p>
+          </div>
+        </div>
+      )}
+
+            {!loading && tab === 'ai-diagnostics' && (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5">
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+              <Activity className="h-4 w-4" /> Gemini Generation Probe
+            </h2>
+            <p className="mb-3 text-xs text-[var(--text-secondary)]">
+              Runs one harmless generation with the configured model/fallbacks. Creates no article and no queue
+              job. Rate-limited (one probe per minute). Updates health evidence.
+            </p>
+            <button
+              type="button"
+              disabled={probing}
+              onClick={handleRunGeminiProbe}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+            >
+              <Activity className={`h-3.5 w-3.5 ${probing ? 'animate-spin' : ''}`} />
+              {probing ? 'Probing...' : 'Run Gemini Probe'}
+            </button>
+            {probeResult && (
+              <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-3 text-xs">
+                <p className="font-semibold">
+                  Result: {probeResult.ok ? 'SUCCESS' : 'FAILURE'}
+                  {probeResult.skipped ? ' (skipped)' : ''}
+                </p>
+                <p className="mt-1 text-[var(--text-secondary)]">
+                  Model: {probeResult.model} &middot; {probeResult.durationMs}ms &middot; {new Date(probeResult.timestamp).toLocaleString()}
+                </p>
+                {probeResult.sanitizedError && (
+                  <p className="mt-1 break-words text-red-600 dark:text-red-400">Error: {probeResult.sanitizedError}</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-5">
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+              Daily Counter & Bounded 3-Job Test
+            </h2>
+            <div className="grid gap-1 text-xs text-[var(--text-secondary)] sm:grid-cols-4">
+              <span>Today (UTC): {stats?.dailyCap?.date ?? '—'}</span>
+              <span>Published: {stats?.dailyCap?.count ?? '—'}</span>
+              <span>Max: {stats?.dailyCap?.cap ?? 125}</span>
+              <span>Remaining: {stats?.dailyCap ? Math.max(0, stats.dailyCap.remaining) : '—'}</span>
+              <span>Counter available: {stats?.dailyCap ? (stats.dailyCap.counterAvailable ? 'yes' : 'NO') : '—'}</span>
+              <span>Doc exists: {stats?.dailyCap ? (stats.dailyCap.docExists ? 'yes' : 'no') : '—'}</span>
+              <span>Active DB: {stats?.dailyCap?.publishingActiveRole ?? '—'}</span>
+            </div>
+            {stats?.dailyCap && !stats.dailyCap.counterAvailable && (
+              <p className="mt-2 text-xs font-semibold text-red-600 dark:text-red-400">
+                Counter unavailable — auto-publication is failing closed. Test batch will refuse to run.
+              </p>
+            )}
+            <div className="mt-4 flex items-center gap-3">
+              <button
+                type="button"
+                disabled={runningBatch || !confirmBatch || !stats?.dailyCap?.counterAvailable}
+                onClick={() => handleRunTestBatch(3)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
+              >
+                <Activity className={`h-3.5 w-3.5 ${runningBatch ? 'animate-spin' : ''}`} />
+                {runningBatch ? 'Running...' : 'Run 3-Job Test'}
+              </button>
+              {!confirmBatch ? (
+                <span className="text-xs text-[var(--text-secondary)]">
+                  <button type="button" onClick={() => setConfirmBatch(true)} className="underline">
+                    Confirm
+                  </button>{' '}
+                  before running (max 3 jobs, respects the 125/day cap and normal worker).
+                </span>
+              ) : (
+                <span className="text-xs text-[var(--text-secondary)]">
+                  Confirmed.{' '}
+                  <button type="button" onClick={() => setConfirmBatch(false)} className="underline">
+                    Cancel
+                  </button>
+                </span>
+              )}
+            </div>
+            {batchResult && (
+              <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-3 text-xs">
+                <p className="font-semibold">
+                  Test batch: {((batchResult.summary?.published as number) ?? 0)} published,{' '}
+                  {(batchResult.summary?.retryScheduled as number) ?? 0} retry-scheduled,{' '}
+                  {(batchResult.summary?.failed as number) ?? 0} failed,{' '}
+                  {(batchResult.summary?.queuedForReview as number) ?? 0} review,{' '}
+                  {(batchResult.summary?.deferred as number) ?? 0} deferred.
+                </p>
+                <p className="mt-1 text-[var(--text-secondary)]">
+                  Counter before: {batchResult.capBefore ? `${batchResult.capBefore.count}/${125}` : '—'} &rarr; after:{' '}
+                  {batchResult.capAfter ? `${batchResult.capAfter.count}/${125}` : '—'}
+                </p>
+                {batchResult.stoppedReason && (
+                  <p className="mt-1 text-amber-600 dark:text-amber-400">Stopped: {batchResult.stoppedReason}</p>
+                )}
+                {batchResult.perJob.length > 0 && (
+                  <ul className="mt-2 space-y-0.5">
+                    {batchResult.perJob.map((j) => (
+                      <li key={j.id} className="font-mono">
+                        {j.id.slice(0, 12)}… &rarr; {j.outcome}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
