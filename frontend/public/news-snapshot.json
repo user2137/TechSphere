@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-28T23:08:44.092Z",
-  "lastSuccessfulCollectionAt": "2026-12-28T19:59:36.543Z",
-  "totalArticles": 75,
+  "generatedAt": "2026-12-29T04:48:28.120Z",
+  "lastSuccessfulCollectionAt": "2026-12-29T03:41:12.052Z",
+  "totalArticles": 74,
   "articles": [
     {
       "id": "af78e0b66dc9e8f99ccc",
@@ -4807,73 +4807,6 @@
         "credibilityTier": "high",
         "requiresHumanReview": false,
         "processedAt": "2026-12-23T17:01:20.000Z",
-        "modelUsed": "gemini-3.5-flash-lite"
-      },
-      "availableLanguages": [
-        "en"
-      ],
-      "translations": {}
-    },
-    {
-      "id": "f0d10c2831494cc6f6ac",
-      "slug": "opening-an-openai-office-in-canada-f0d10c",
-      "canonicalUrl": "https://openai.com/index/opening-an-openai-office-in-canada",
-      "originalUrl": "https://openai.com/index/opening-an-openai-office-in-canada",
-      "originalTitle": "Opening an OpenAI Office in Canada",
-      "originalDescription": "OpenAI is opening an office in Toronto and hiring locally. See how Canadian companies use AI to manage inventory and review financial documents.",
-      "originalLanguage": "en",
-      "aiSummary": "OpenAI has officially announced the opening of a new office in Toronto, Canada, marking a significant expansion into the local market. Alongside the physical office launch, the company is actively recruiting talent locally to support its ongoing operations and development initiatives. This move underscores OpenAI's strategy to tap into regional technology ecosystems and foster closer ties with international markets.\n\nThe announcement highlights practical implementations of artificial intelligence within the Canadian business sector. Specifically, local companies are leveraging AI solutions to optimize inventory management processes and streamline the review of complex financial documents. These applications demonstrate the tangible utility of advanced language and machine learning models in modern corporate workflows, enhancing efficiency and operational accuracy across industries.\n\nAs OpenAI establishes its physical presence in Toronto, the initiative sets the stage for deeper collaboration between the AI research leader and Canadian enterprises. The ongoing hiring efforts will likely integrate more local expertise into the development and deployment pipelines of OpenAI's technologies. Future developments will depend on how effectively these local partnerships scale and how Canadian businesses continue to adopt AI-driven tools for financial and supply chain management.",
-      "highlights": [
-        "OpenAI is opening a new office in Toronto, Canada.",
-        "The organization is actively hiring local talent to support operations.",
-        "Canadian companies are currently using AI to manage inventory.",
-        "Local businesses are utilizing AI tools to review financial documents."
-      ],
-      "importantFacts": [
-        "OpenAI's new office location is Toronto.",
-        "OpenAI is hiring locally in Canada.",
-        "Canadian businesses apply AI for inventory management.",
-        "Canadian enterprises use AI for financial document review."
-      ],
-      "keywords": [
-        "OpenAI",
-        "Toronto",
-        "Canada",
-        "artificial intelligence",
-        "inventory management",
-        "financial documents"
-      ],
-      "entities": {
-        "companies": [
-          "OpenAI"
-        ],
-        "technologies": [
-          "AI"
-        ]
-      },
-      "categorySlug": "artificial-intelligence",
-      "categoryName": "Artificial Intelligence",
-      "sourceId": "openai-news",
-      "sourceName": "OpenAI News",
-      "sourceDomain": "openai.com",
-      "imageUrl": "https://images.ctfassets.net/kftzwdyauwt9/5ji75NZ735JMfLrwVB0NE6/bad88d6bd802f6ddcbd2ab011268cef3/canada-office-social.png?w=1600&h=900&fit=fill",
-      "imageSource": "opengraph:og:image",
-      "imageAttribution": "Image via OpenAI News",
-      "publishedAt": "2026-12-22T00:00:00.000Z",
-      "collectedAt": "2026-12-23T16:44:36.980Z",
-      "readingTimeMinutes": 2,
-      "status": "published",
-      "isBreaking": false,
-      "isFeatured": false,
-      "isTrending": false,
-      "views": 0,
-      "crossSourceCount": 1,
-      "relatedSources": [],
-      "aiMetadata": {
-        "confidenceScore": 0.95,
-        "credibilityTier": "high",
-        "requiresHumanReview": false,
-        "processedAt": "2026-12-23T16:44:36.980Z",
         "modelUsed": "gemini-3.5-flash-lite"
       },
       "availableLanguages": [
