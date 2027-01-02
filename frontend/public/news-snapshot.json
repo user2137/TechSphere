@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2027-01-01T22:26:14.124Z",
-  "lastSuccessfulCollectionAt": "2027-01-01T17:20:40.886Z",
-  "totalArticles": 3,
+  "generatedAt": "2027-01-02T02:51:50.455Z",
+  "lastSuccessfulCollectionAt": "2027-01-01T23:32:15.765Z",
+  "totalArticles": 1,
   "articles": [
     {
       "id": "af78e0b66dc9e8f99ccc",
@@ -47,119 +47,6 @@
         "requiresHumanReview": true,
         "processedAt": "2026-12-27T18:00:52.900Z",
         "modelUsed": "pending-ai"
-      },
-      "availableLanguages": [
-        "en"
-      ],
-      "translations": {}
-    },
-    {
-      "id": "9bbe1007b859d46640bf",
-      "slug": "linux-75-hears-a-lot-of-sound-driver-activity-from-aillms-9bbe10",
-      "canonicalUrl": "https://www.phoronix.com/news/Linux-7.5-Sound",
-      "originalUrl": "https://www.phoronix.com/news/Linux-7.5-Sound",
-      "originalTitle": "Linux 7.5 Hears A Lot Of Sound Driver Activity From AI/LLMs",
-      "originalDescription": "The Linux sound subsystem changes were merged this week for the ongoing v7.5 kernel. As with recent kernel versions, the sound subsystem continues seeing a lot of code churn as a result of 2026's AI/LLM activity...",
-      "originalLanguage": "en",
-      "aiSummary": "The Linux sound subsystem changes were merged this week for the ongoing v7.5 kernel. As with recent kernel versions, the sound subsystem continues seeing a lot of code churn as a result of 2026's AI/LLM activity...",
-      "highlights": [
-        "The Linux sound subsystem changes were merged this week for the ongoing v7.5 kernel.",
-        "As with recent kernel versions, the sound subsystem continues seeing a lot of code churn as a result of 2026's AI/LLM activity..."
-      ],
-      "importantFacts": [
-        "Publisher: Phoronix",
-        "Category: Operating Systems",
-        "The Linux sound subsystem changes were merged this week for the ongoing v7.5 kernel."
-      ],
-      "keywords": [
-        "Operating Systems",
-        "Phoronix"
-      ],
-      "entities": {
-        "companies": [],
-        "technologies": []
-      },
-      "categorySlug": "operating-systems",
-      "categoryName": "Operating Systems",
-      "sourceId": "phoronix",
-      "sourceName": "Phoronix",
-      "sourceDomain": "phoronix.com",
-      "author": "Michael Larabel",
-      "imageUrl": "https://www.phoronix.net/image.php?id=2026&image=ae5",
-      "imageSource": "opengraph:og:image",
-      "imageAttribution": "Image via Phoronix",
-      "publishedAt": "2026-12-26T01:38:36.000Z",
-      "collectedAt": "2026-12-26T07:10:17.664Z",
-      "readingTimeMinutes": 2,
-      "status": "published",
-      "isBreaking": false,
-      "isFeatured": true,
-      "isTrending": true,
-      "views": 8,
-      "crossSourceCount": 1,
-      "relatedSources": [],
-      "aiMetadata": {
-        "confidenceScore": 0.91,
-        "credibilityTier": "high",
-        "requiresHumanReview": false,
-        "processedAt": "2026-12-26T07:10:17.664Z",
-        "modelUsed": "rss-verified-recovery"
-      },
-      "availableLanguages": [
-        "en"
-      ],
-      "translations": {}
-    },
-    {
-      "id": "b41328d61c54e8206323",
-      "slug": "2026-was-the-year-ai-pace-quitting-became-a-thing-b41328",
-      "canonicalUrl": "https://techcrunch.com/2026/12/25/2026-was-the-year-ai-pace-quitting-became-a-thing",
-      "originalUrl": "https://techcrunch.com/2026/12/25/2026-was-the-year-ai-pace-quitting-became-a-thing/",
-      "originalTitle": "2026 was the year AI pace-quitting became a thing",
-      "originalDescription": "Forget rage-quitting — AI researchers are pace-quitting over fears that development is outstripping safety, fueling a growing push for regulation that could reshape the race toward superintelligence in 2027 and beyond.",
-      "originalLanguage": "en",
-      "aiSummary": "Forget rage-quitting — AI researchers are pace-quitting over fears that development is outstripping safety, fueling a growing push for regulation that could reshape the race toward superintelligence in 2027 and beyond.",
-      "highlights": [
-        "Forget rage-quitting — AI researchers are pace-quitting over fears that development is outstripping safety, fueling a growing push for regulation that could reshape the race toward superintelligence in 2027 and beyond."
-      ],
-      "importantFacts": [
-        "Publisher: TechCrunch",
-        "Category: Startups & Business",
-        "Forget rage-quitting — AI researchers are pace-quitting over fears that development is outstripping safety, fueling a growing push for regulation that could reshape the race toward superintelligence in 2027 and beyond."
-      ],
-      "keywords": [
-        "Startups & Business",
-        "TechCrunch"
-      ],
-      "entities": {
-        "companies": [],
-        "technologies": []
-      },
-      "categorySlug": "startups-business",
-      "categoryName": "Startups & Business",
-      "sourceId": "techcrunch",
-      "sourceName": "TechCrunch",
-      "sourceDomain": "techcrunch.com",
-      "author": "Rebecca Bellan",
-      "imageUrl": "https://techcrunch.com/wp-content/uploads/2026/12/nick-fewings-GpplHQ-fyvA-unsplash.jpg?resize=1200,800",
-      "imageSource": "opengraph:og:image",
-      "imageAttribution": "Image via TechCrunch",
-      "publishedAt": "2026-12-25T23:25:29.000Z",
-      "collectedAt": "2026-12-26T07:10:18.882Z",
-      "readingTimeMinutes": 2,
-      "status": "published",
-      "isBreaking": false,
-      "isFeatured": false,
-      "isTrending": true,
-      "views": 0,
-      "crossSourceCount": 1,
-      "relatedSources": [],
-      "aiMetadata": {
-        "confidenceScore": 0.92,
-        "credibilityTier": "high",
-        "requiresHumanReview": false,
-        "processedAt": "2026-12-26T07:10:18.882Z",
-        "modelUsed": "rss-verified-recovery"
       },
       "availableLanguages": [
         "en"
